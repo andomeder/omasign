@@ -1,0 +1,346 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>OmaSign Signer</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        background: #202124;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+
+      #container {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+
+      canvas {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        background: #202124;
+      }
+
+      #status {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        color: #fff;
+        font-size: 12px;
+        background: rgba(0, 0, 0, 0.7);
+        padding: 8px 12px;
+        border-radius: 5px;
+        max-width: 90%;
+        word-wrap: break-word;
+        z-index: 10;
+      }
+
+      #spinner {
+        position: absolute;
+        width: 40px;
+        height: 40px;
+        border: 3px solid rgba(255, 255, 255, 0.3);
+        border-top-color: #4caf50;
+        border-radius: 50%;
+        animation: spin 1s linear infinite;
+        display: none;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="container">
+      <canvas id="canvas" width="400" height="400"></canvas>
+      <div id="spinner"></div>
+      <div id="status">Initializing...</div>
+    </div>
+
+    <!-- Load pose-format library from CDN -->
+    <script type="module">
+      import { Pose } from "https://cdn.jsdelivr.net/npm/pose-format@0.1.10/+esm";
+
+      const canvas = document.getElementById("canvas");
+      const ctx = canvas.getContext("2d");
+      const status = document.getElementById("status");
+      const spinner = document.getElementById("spinner");
+
+      let currentPose = null;
+      let currentFrame = 0;
+      let isPlaying = false;
+      let animationId = null;
+      let fps = 30;
+
+      // Simple pose renderer based on pose-viewer's canvas renderer
+      class SimplePoseRenderer {
+        constructor(canvas, ctx) {
+          this.canvas = canvas;
+          this.ctx = ctx;
+          this.thickness = 3;
+          this.padding = 20;
+        }
+
+        x(val) {
+          return (val * this.canvas.width) / 2 + this.canvas.width / 2;
+        }
+
+        y(val) {
+          return (-val * this.canvas.height) / 2 + this.canvas.height / 2;
+        }
+
+        renderJoint(joint, color) {
+          if (!joint || joint.C === 0) return;
+
+          const { r, g, b } = color;
+          this.ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${joint.C})`;
+          const radius = Math.round(this.thickness / 3);
+
+          this.ctx.beginPath();
+          this.ctx.arc(
+            this.x(joint.X),
+            this.y(joint.Y),
+            radius,
+            0,
+            2 * Math.PI,
+          );
+          this.ctx.fill();
+        }
+
+        renderLimb(from, to, color) {
+          if (!from || !to || from.C === 0 || to.C === 0) return;
+
+          const { r, g, b } = color;
+          this.ctx.lineWidth = (this.thickness * 5) / 4;
+          this.ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${(from.C + to.C) / 2})`;
+
+          this.ctx.beginPath();
+          this.ctx.moveTo(this.x(from.X), this.y(from.Y));
+          this.ctx.lineTo(this.x(to.X), this.y(to.Y));
+          this.ctx.stroke();
+        }
+
+        renderFrame(poseData, frameIdx) {
+          // Clear canvas
+          this.ctx.fillStyle = "#202124";
+          this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+          if (
+            !poseData ||
+            !poseData.body ||
+            !poseData.body.data ||
+            frameIdx >= poseData.body.data.length
+          ) {
+            return;
+          }
+
+          const frame = poseData.body.data[frameIdx];
+          const people = frame[0]; // First person
+
+          if (!people) return;
+
+          // Colors for different body parts
+          const colors = {
+            body: { r: 76, g: 175, b: 80 }, // Green
+            leftArm: { r: 33, g: 150, b: 243 }, // Blue
+            rightArm: { r: 244, g: 67, b: 54 }, // Red
+            face: { r: 255, g: 193, b: 7 }, // Amber
+          };
+
+          // Simple skeleton connections (this is simplified - real pose has more connections)
+          const connections = [
+            // Torso
+            [0, 1],
+            [1, 2],
+            [2, 3],
+            [3, 4],
+            // Left arm
+            [2, 5],
+            [5, 6],
+            [6, 7],
+            // Right arm
+            [2, 8],
+            [8, 9],
+            [9, 10],
+          ];
+
+          // Draw limbs first (so joints appear on top)
+          connections.forEach(([fromIdx, toIdx]) => {
+            if (people[fromIdx] && people[toIdx]) {
+              this.renderLimb(people[fromIdx], people[toIdx], colors.body);
+            }
+          });
+
+          // Draw joints
+          people.forEach((joint, idx) => {
+            if (joint) {
+              let color = colors.body;
+              if (idx >= 5 && idx <= 7) color = colors.leftArm;
+              if (idx >= 8 && idx <= 10) color = colors.rightArm;
+              this.renderJoint(joint, color);
+            }
+          });
+        }
+      }
+
+      const renderer = new SimplePoseRenderer(canvas, ctx);
+
+      function animate() {
+        if (!isPlaying || !currentPose) {
+          return;
+        }
+
+        try {
+          renderer.renderFrame(currentPose, currentFrame);
+          currentFrame++;
+
+          if (currentFrame < currentPose.body.data.length) {
+            animationId = setTimeout(
+              () => requestAnimationFrame(animate),
+              1000 / fps,
+            );
+          } else {
+            isPlaying = false;
+            updateStatus("Animation complete");
+          }
+        } catch (error) {
+          console.error("Animation error:", error);
+          isPlaying = false;
+          updateStatus(`Animation error: ${error.message}`);
+        }
+      }
+
+      function updateStatus(message) {
+        status.textContent = message;
+        console.log("Status:", message);
+      }
+
+      async function displayText(text) {
+        updateStatus(`Fetching: ${text.substring(0, 30)}...`);
+        spinner.style.display = "block";
+
+        const url = `https://us-central1-sign-mt.cloudfunctions.net/spoken_text_to_signed_pose?text=${encodeURIComponent(text)}&spoken=en&signed=ase`;
+
+        try {
+          console.log("Fetching pose for:", text);
+          const response = await fetch(url);
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          }
+
+          const poseData = await response.arrayBuffer();
+          console.log(`✓ Received ${poseData.byteLength} bytes`);
+
+          // Parse pose file using pose-format library
+          const pose = Pose.read(new Uint8Array(poseData).buffer);
+          console.log("✓ Parsed pose:", pose.body.data.length, "frames");
+
+          currentPose = pose;
+          currentFrame = 0;
+          fps = pose.header.fps || 30;
+          isPlaying = true;
+
+          updateStatus(`Playing: ${text}`);
+          spinner.style.display = "none";
+
+          animate();
+        } catch (error) {
+          console.error("Error:", error);
+          updateStatus(`Error: ${error.message}`);
+          spinner.style.display = "none";
+
+          // Draw error state
+          ctx.fillStyle = "#202124";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = "#f44336";
+          ctx.font = "14px system-ui";
+          ctx.textAlign = "center";
+          ctx.fillText(
+            "Error loading pose",
+            canvas.width / 2,
+            canvas.height / 2,
+          );
+          ctx.font = "10px system-ui";
+          ctx.fillStyle = "#888";
+          ctx.fillText(error.message, canvas.width / 2, canvas.height / 2 + 20);
+        }
+      }
+
+      // WebSocket connection
+      console.log("Connecting to daemon...");
+      updateStatus("Connecting to daemon...");
+
+      const ws = new WebSocket("ws://localhost:8765");
+
+      ws.onopen = () => {
+        console.log("✓ Connected to daemon");
+        updateStatus("Connected - waiting for text");
+      };
+
+      ws.onerror = (err) => {
+        console.error("WebSocket error:", err);
+        updateStatus("Error: Cannot connect to daemon");
+      };
+
+      ws.onclose = () => {
+        console.log("WebSocket closed");
+        updateStatus("Disconnected from daemon");
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          console.log("📥 Received:", data.type);
+
+          if (data.type === "PLAYBACK_QUEUE" && Array.isArray(data.queue)) {
+            updateStatus(`Processing ${data.queue.length} chunks`);
+
+            for (const chunk of data.queue) {
+              if (chunk.text) {
+                await displayText(chunk.text);
+                // Wait for animation to complete
+                while (isPlaying) {
+                  await new Promise((resolve) => setTimeout(resolve, 100));
+                }
+                await new Promise((resolve) => setTimeout(resolve, 500));
+              }
+            }
+          } else if (data.type === "INFO" || data.type === "STATUS") {
+            updateStatus(data.message || "Ready");
+          } else if (data.type === "ERROR") {
+            updateStatus(`Error: ${data.message}`);
+          }
+        } catch (e) {
+          console.error("Failed to parse message:", e);
+        }
+      };
+
+      // Initial state
+      updateStatus("Starting...");
+    </script>
+  </body>
+</html>
