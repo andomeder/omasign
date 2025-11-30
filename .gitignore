@@ -1,0 +1,77 @@
+# --- Python ---
+# Virtual environment
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Build artifacts
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+
+# Caches and logs
+.pytest_cache/
+.ruff_cache/
+.coverage
+*.log
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+
+# --- Rust (Cargo & Tauri) ---
+# Target directory (compiled binaries and build artifacts)
+/target/
+**/src-tauri/target/
+
+# Cargo lock file
+# Cargo.lock 
+
+# Rust analyzer files
+/.rustc_info.json
+/.rls.json
+
+# --- Node.js (for Tauri frontend) ---
+# Dependencies
+/renderer/signer-window/node_modules/
+
+# Build output
+/renderer/signer-window/dist/
+
+# Logs
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- OS & Editor Specific ---
+# macOS
+.DS_Store
+
+# Linux
+*~
+.*.swp
+.*.swo
+
+# Windows
+Thumbs.db
+
+# VSCode
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# --- Project Specific Caches ---
+/cache/*
+!/cache/.gitkeep
+
+# Temporary files from scripts
+/scripts/temp_*
+*.wav
+*.mp4
+
+./control/sign_control/target/
+

@@ -1,0 +1,33 @@
+[project]
+name = "omasign"
+version = "0.1.0"
+description = "An OS-level accessibility layer for Deaf and Hard of Hearing users."
+authors = [
+    {name = "Obino William", email = "williamkengere231670@daystar.ac.ke"},
+    {name = "Omondi Emmanuel", email = "emmanuelomondi231517@daystar.ac.ke"},
+    {name = "Mwasi Harris", email = "harrismwasi231943@daystar.ac.ke"},
+]
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "flask>=3.1.0",
+    "flask-cors>=6.0.0",
+    "google-genai>=1.49.0",
+    "websockets>=15.0",
+    "whisper-cpp-python>=0.2.0",
+    "yt-dlp>=2025.10.22",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.14.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
