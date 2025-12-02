@@ -1,7 +1,9 @@
 [package]
 name = "sign_control"
-version = "0.1.0"
-edition = "2024"
+version = "1.0.0"
+edition = "2021"
+authors = ["William Obino", "Emmanuel Ochieng", "Harris Mwasi"]
+description = "Real-time sign language translation control hub"
 
 [dependencies]
 crossterm = "0.29"
@@ -10,3 +12,12 @@ ratatui = { version = "0.29", features = ["all-widgets"] }
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 url = "2.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
