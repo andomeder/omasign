@@ -23,7 +23,8 @@ NC := \033[0m # No Color
 # -- Phony Targets --
 .PHONY: all setup check-tools check-uv venv install-whisper-cpp \
         inject-configs build-rust run run-daemon run-control run-renderer \
-        start-servers start-ui test clean clean-cache clean-all help run-frontend
+        start-servers start-ui test clean clean-cache clean-all help run-frontend \
+				install-desktop uninstall-desktop
 
 # -- Default Targets --
 all: setup
@@ -49,7 +50,7 @@ help:
 	@printf "  make clean-all     - Remove everything (including venv)\n"
 
 # -- Setup (Master Target) --
-setup: check-tools check-uv venv install-whisper-cpp inject-configs build-rust
+setup: check-tools check-uv venv install-whisper-cpp inject-configs build-rust install-desktop
 	@printf "$(GREEN)✓ Setup complete!$(NC)\n"
 	@printf "\n"
 	@printf "$(YELLOW)Next steps:$(NC)\n"
@@ -58,7 +59,7 @@ setup: check-tools check-uv venv install-whisper-cpp inject-configs build-rust
 	@printf "  2. Add to ~/.config/hypr/hyprlock.conf:\n"
 	@printf "     source = ~/.config/hypr/hyprlock-omasign.conf\n"
 	@printf "  3. Log out and back in to apply autostart changes.\n"
-	@printf "  4. Run: make run\n"
+	@printf "  4. Launch 'OmaSign Control Hub' from your app menu or run: make run\n"
 
 # -- Dependency Checks --
 check-tools:
@@ -147,6 +148,22 @@ build-rust:
 	else \
 		printf "$(YELLOW)⚠ control/sign_control not found, Please create it first.$(NC)\n"; \
 	fi
+
+# Install desktop entry
+install-desktop: build-rust
+	@printf "$(YELLOW)--- Installing Desktop Entry ---$(NC)\n"
+	@bash $(PROJECT_DIR)/scripts/install_desktop.sh
+	@printf "$(GREEN)✓ Desktop entry installed$(NC)\n"
+	@printf "$(YELLOW)Launch from your application menu or run: make run-control$(NC)\n"
+
+# Uninstall desktop entry
+uninstall-desktop:
+	@printf "$(YELLOW)--- Removing Desktop Entry ---$(NC)\n"
+	@rm -f $(HOME)/.local/share/applications/omasign-control.desktop
+	@if command -v update-desktop-database &> /dev/null; then \
+		update-desktop-database $(HOME)/.local/share/applications; \
+	fi
+	@printf "$(GREEN)✓ Desktop entry removed$(NC)\n"
 
 # -- Running Services --
 
