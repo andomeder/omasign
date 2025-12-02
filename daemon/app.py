@@ -22,6 +22,8 @@ BUFFER_DURATION_SEC = 3  # Transcribe every 3 seconds of audio
 SAMPLE_RATE = 16000
 BUFFER_SIZE = SAMPLE_RATE * BUFFER_DURATION_SEC * 2  # 2 bytes per sample (int16)
 
+AUDIO_CAPTURE_PROCESS = None
+
 
 # -- Websocket Handlers --
 async def register(websocket):
@@ -66,21 +68,38 @@ async def handler(websocket):
         # Listen for incoming messages
         async for message in websocket:
             try:
-                if isinstance(message, bytes):
-                    # Binary audio chunk from ffmpeg
-                    await handle_audio_chunk(message)
-                elif isinstance(message, str) and message.strip():
-                    await handle_text_command(message)
-                else:
-                    print("ℹ️ Received an empty or invalid message. Ignoring.")
+                try:
+                    data = json.loads(message)
+                    command_type = data.get("type")
+
+                    # Handle both old SCREAMING_CASE and new camelCase for compatibility
+                    if command_type in ("START_AUDIO_CAPTURE", "StartAudioCapture"):
+                        await start_audio_capture()
+                    elif command_type in ("STOP_AUDIO_CAPTURE", "StopAudioCapture"):
+                        await stop_audio_capture()
+                    else:
+                        print(f"ℹ︎ Received unknown JSON command type: {command_type}")
+
+                    continue  # Skip to the next message after handling a command
+
+                except json.JSONDecodeError:
+                    # If it's not JSON, it must be raw data (audio or text)
+                    if isinstance(message, bytes):
+                        await handle_audio_chunk(message)
+                    elif isinstance(message, str) and message.strip():
+                        await handle_text_command(message)
+                    else:
+                        print(
+                            "ℹ︎ Received an empty or non-JSON string message. Ignoring."
+                        )
 
             except Exception as e:
-                print(f"✗ Error processing message: {e}")
+                print(f"✗ Error processing a message: {e}")
 
     except (ConnectionClosedError, ConnectionClosedOK):
-        print("ℹ️ Client disconnected gracefully.")
+        print("ℹ︎ Client disconnected gracefully.")
     except websockets.exceptions.InvalidMessage:
-        print("ℹ️ Quick client disconnect (message already processed)")
+        print("ℹ︎ Quick client disconnect (message already processed)")
     except Exception as e:
         print(f"✗ An unexpected error occurred in the handler: {e}")
         import traceback
@@ -88,6 +107,46 @@ async def handler(websocket):
         traceback.print_exc()
     finally:
         await unregister(websocket)
+
+
+async def start_audio_capture():
+    global AUDIO_CAPTURE_PROCESS
+    if AUDIO_CAPTURE_PROCESS and AUDIO_CAPTURE_PROCESS.returncode is None:
+        print("ℹ︎ Audio capture is already running.")
+        return
+
+    print("▶️ Starting audio capture...")
+    await broadcast({"type": "STATUS", "message": "▶️ Audio capture started."})
+
+    command = (
+        "ffmpeg -f pulse -i @DEFAULT_MONITOR@ -ac 1 -ar 16000 -f s16le - "
+        "| websocat --binary - ws://localhost:8765"
+    )
+    AUDIO_CAPTURE_PROCESS = await asyncio.create_subprocess_shell(
+        command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+    )
+    print(f"✓ Audio capture process started with PID: {AUDIO_CAPTURE_PROCESS.pid}")
+    # We can optionally monitor stderr in a separate task if needed
+    # asyncio.create_task(log_stderr(AUDIO_CAPTURE_PROCESS.stderr))
+
+
+async def stop_audio_capture():
+    global AUDIO_CAPTURE_PROCESS
+    if AUDIO_CAPTURE_PROCESS and AUDIO_CAPTURE_PROCESS.returncode is None:
+        print("⏹️ Stopping audio capture...")
+        try:
+            AUDIO_CAPTURE_PROCESS.terminate()
+            await asyncio.wait_for(AUDIO_CAPTURE_PROCESS.wait(), timeout=5.0)
+            print("✓ Audio capture process stopped.")
+            await broadcast({"type": "STATUS", "message": "⏹️ Audio capture stopped."})
+        except asyncio.TimeoutError:
+            print("⚠ Audio capture process did not terminate gracefully, killing.")
+            AUDIO_CAPTURE_PROCESS.kill()
+        except ProcessLookupError:
+            pass  # Process was already gone
+        AUDIO_CAPTURE_PROCESS = None
+    else:
+        print("ℹ︎ Audio capture is not running.")
 
 
 async def get_whisper_model():
@@ -220,7 +279,7 @@ async def handle_text_command(message: str):
             # Flush any remaining audio buffer
             global AUDIO_BUFFER
             if len(AUDIO_BUFFER) > 0:
-                print("ℹ️ Flushing audio buffer...")
+                print("ℹ︎ Flushing audio buffer...")
                 AUDIO_BUFFER.clear()
             return
 
