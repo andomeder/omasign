@@ -1,14 +1,26 @@
 import asyncio
 import json
-import time
+from pathlib import Path
 
+import numpy as np
 import websockets
+from stt import whisper_handler
+from stt.audio_source_detector import AudioDownloader, AudioSourceDetector
 from translation import gemini_handler
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 # -- Global State --
 CLIENTS = set()
 WHISPER_MODEL = None
+MODEL_LOADING_LOCK = asyncio.Lock()
+AUDIO_DETECTOR = AudioSourceDetector()
+AUDIO_DOWNLOADER = AudioDownloader()
+
+# Buffer for accumulating audio chunks
+AUDIO_BUFFER = bytearray()
+BUFFER_DURATION_SEC = 3  # Transcribe every 3 seconds of audio
+SAMPLE_RATE = 16000
+BUFFER_SIZE = SAMPLE_RATE * BUFFER_DURATION_SEC * 2  # 2 bytes per sample (int16)
 
 
 # -- Websocket Handlers --
@@ -29,7 +41,6 @@ async def broadcast(message):
     if CLIENTS:
         message_json = json.dumps(message)
         print(f"📡 Broadcasting: {message_json}")
-        # Create a task for each send operation
         tasks = [client.send(message_json) for client in CLIENTS]
         await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -39,7 +50,6 @@ async def handler(websocket):
     await register(websocket)
     try:
         try:
-            # Get the request path - handle both old and new websockets api
             request_path = (
                 websocket.request.path
                 if hasattr(websocket, "request")
@@ -48,35 +58,29 @@ async def handler(websocket):
         except AttributeError:
             request_path = "/"
 
-        # Send a welcome message if it's a persistent client (like the TUI)
         if request_path == "/":
-            # Send welcome message to client
             await websocket.send(
                 json.dumps({"type": "INFO", "message": "OmaSign Hub Connected."})
             )
 
-        # Listen for incoming messages from scripts
+        # Listen for incoming messages
         async for message in websocket:
             try:
-                # Assume any raw text message from a script is for translation
-                if isinstance(message, str) and message.strip():
-                    # The message from wl-paste comes in as raw text
-                    # Treat any non-JSON message a a text translation request
-                    preview = message[:70] if len(message) > 70 else message
-                    print(f"📥 Received raw text for translation: {preview}...")
-                    await process_and_broadcast_text(message)
+                if isinstance(message, bytes):
+                    # Binary audio chunk from ffmpeg
+                    await handle_audio_chunk(message)
+                elif isinstance(message, str) and message.strip():
+                    await handle_text_command(message)
                 else:
-                    # This handles empty messages or non-string messages gracefully
                     print("ℹ️ Received an empty or invalid message. Ignoring.")
 
             except Exception as e:
                 print(f"✗ Error processing message: {e}")
+
     except (ConnectionClosedError, ConnectionClosedOK):
-        # expected when a script like websocat disconnects.
-        print("ℹ️ Script client disconnected gracefully.")
-    except websockets.exceptions.InvalidMessage as e:
-        # websocat disconnects abruptly after sending data
-        print("ℹ️ Quick script client disconnect (message already processed)")
+        print("ℹ️ Client disconnected gracefully.")
+    except websockets.exceptions.InvalidMessage:
+        print("ℹ️ Quick client disconnect (message already processed)")
     except Exception as e:
         print(f"✗ An unexpected error occurred in the handler: {e}")
         import traceback
@@ -86,15 +90,157 @@ async def handler(websocket):
         await unregister(websocket)
 
 
-# New function  for the translation logic
+async def get_whisper_model():
+    """Lazily loads the Whisper model."""
+    global WHISPER_MODEL
+    if WHISPER_MODEL:
+        return WHISPER_MODEL
+
+    async with MODEL_LOADING_LOCK:
+        if WHISPER_MODEL is None:
+            await broadcast(
+                {"type": "STATUS", "message": "⏳ Loading Whisper model..."}
+            )
+            loop = asyncio.get_event_loop()
+            try:
+                WHISPER_MODEL = await loop.run_in_executor(
+                    None, whisper_handler.load_model
+                )
+                await broadcast(
+                    {
+                        "type": "STATUS",
+                        "message": "✓ Whisper model loaded.",
+                    }
+                )
+            except Exception as e:
+                print(f"✗ FATAL: Could not load Whisper model: {e}")
+                import traceback
+
+                traceback.print_exc()
+                WHISPER_MODEL = False
+    return WHISPER_MODEL
+
+
+async def handle_audio_chunk(chunk: bytes):
+    """
+    Processes a raw audio chunk from ffmpeg.
+    Process:
+    1. Try to detect the audio source
+    2. If it's a downloadable source (YouTube), download and transcribe the full file
+    3. Otherwise, buffer chunks and transcribe in batches for real-time processing
+    """
+    global AUDIO_BUFFER
+
+    model = await get_whisper_model()
+    if not model:
+        return
+
+    # On first chunk, try to detect the source
+    if len(AUDIO_BUFFER) == 0:
+        source_info = AUDIO_DETECTOR.detect_playing_source()
+
+        if source_info:
+            print(f"🔍 Detected audio source: {source_info}")
+            await broadcast(
+                {
+                    "type": "INFO",
+                    "message": f"🔍 Detected: {source_info.get('type', 'unknown')}",
+                }
+            )
+
+            # Try to download full audio if possible
+            audio_file = await AUDIO_DOWNLOADER.download_audio(source_info)
+
+            if audio_file:
+                # We got the full audio! Transcribe it all at once
+                await broadcast(
+                    {
+                        "type": "INFO",
+                        "message": "📥 Downloaded full audio, transcribing...",
+                    }
+                )
+
+                loop = asyncio.get_event_loop()
+
+                # Transcribe with callback for progress
+                def segment_callback(segment):
+                    text = segment.text.strip()
+                    if text:
+                        print(f"🎤 Segment: '{text}'")
+                        # We'll batch these and send them together
+
+                try:
+                    full_text = await loop.run_in_executor(
+                        None,
+                        whisper_handler.transcribe_file,
+                        audio_file,
+                        segment_callback,
+                    )
+
+                    if full_text:
+                        print(f"✓ Full transcription complete: {len(full_text)} chars")
+                        await process_and_broadcast_text(full_text)
+                        # Clear buffer since we transcribed the whole thing
+                        AUDIO_BUFFER.clear()
+                        return
+
+                except Exception as e:
+                    print(f"✗ Error transcribing full file: {e}")
+                    # Fall through to streaming mode
+
+    # Streaming mode: buffer chunks and transcribe periodically
+    AUDIO_BUFFER.extend(chunk)
+
+    # When buffer is full enough, transcribe it
+    if len(AUDIO_BUFFER) >= BUFFER_SIZE:
+        chunk_to_transcribe = bytes(AUDIO_BUFFER)
+        AUDIO_BUFFER.clear()
+
+        loop = asyncio.get_event_loop()
+        try:
+            transcribed_text = await loop.run_in_executor(
+                None, whisper_handler.transcribe_audio_chunk, model, chunk_to_transcribe
+            )
+
+            if transcribed_text:
+                print(f"🎤 Transcribed Segment: '{transcribed_text}'")
+                await process_and_broadcast_text(transcribed_text)
+
+        except Exception as e:
+            print(f"✗ Error during audio transcription: {e}")
+
+
+async def handle_text_command(message: str):
+    """Handles text-based commands, like from wl-paste or JSON commands."""
+    try:
+        data = json.loads(message)
+
+        # Handle special commands
+        if data.get("type") == "STOP_STREAM":
+            # Flush any remaining audio buffer
+            global AUDIO_BUFFER
+            if len(AUDIO_BUFFER) > 0:
+                print("ℹ️ Flushing audio buffer...")
+                AUDIO_BUFFER.clear()
+            return
+
+        # Handle other JSON commands here
+
+    except json.JSONDecodeError:
+        # Assume raw text is for translation
+        if message.strip():
+            print(f"📥 Received text for translation: '{message.strip()[:70]}...'")
+            await process_and_broadcast_text(message.strip())
+
+
 async def process_and_broadcast_text(text: str):
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
-    await broadcast({"type": "INFO", "message": f"🧠 Processing text..."})
+    await broadcast({"type": "INFO", "message": "🧠 Processing text..."})
     try:
-        # FFOr now, simple chunking and the sign.mt url directly
+        # Process text into chunks
         chunks = await gemini_handler.process_text_into_chunks(text)
 
-        # TODO: get pose URLs
+        # TODO: Get pose URLs
         await broadcast({"type": "PLAYBACK_QUEUE", "queue": chunks})
         print(f"🚀 Sent playback queue with {len(chunks)} chunks.")
 
@@ -104,23 +250,25 @@ async def process_and_broadcast_text(text: str):
 
 
 async def main():
-    # Start the websocket server first, before doing any slow initialization
     print("=" * 60)
     print("🚀 Starting OmaSign Daemon on ws://localhost:8765")
     print("=" * 60)
 
-    # Start the server immediately so port check passes
+    # Start the server immediately
     server = await websockets.serve(handler, "localhost", 8765)
 
     print("✓ Websocket server is now listening")
     print("⏳ Initializing AI services in the background...")
 
-    # Kick off Gemini initialization in background (non-blocking)
+    # Kick off Gemini initialization in background
     gemini_handler.ensure_init_started()
 
-    # keep server running forever
+    # Keep server running forever
     await asyncio.Future()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("✓ Daemon shutting down...")
