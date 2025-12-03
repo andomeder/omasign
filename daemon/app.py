@@ -24,6 +24,11 @@ BUFFER_SIZE = SAMPLE_RATE * BUFFER_DURATION_SEC * 2  # 2 bytes per sample (int16
 
 AUDIO_CAPTURE_PROCESS = None
 
+# Playback synchronization state
+current_playback_start_time = None
+is_paused = False
+paused_at_time = 0
+
 
 # -- Websocket Handlers --
 async def register(websocket):
@@ -68,30 +73,33 @@ async def handler(websocket):
         # Listen for incoming messages
         async for message in websocket:
             try:
+                # Check if it's binary data (audio chunks)
+                if isinstance(message, bytes):
+                    await handle_audio_chunk(message)
+                    continue
+
+                # Try to parse as JSON command
                 try:
                     data = json.loads(message)
                     command_type = data.get("type")
 
-                    # Handle both old SCREAMING_CASE and new camelCase for compatibility
                     if command_type in ("START_AUDIO_CAPTURE", "StartAudioCapture"):
                         await start_audio_capture()
                     elif command_type in ("STOP_AUDIO_CAPTURE", "StopAudioCapture"):
                         await stop_audio_capture()
+                    elif command_type == "PLAYBACK_PAUSE":
+                        await handle_playback_pause()
+                    elif command_type == "PLAYBACK_RESUME":
+                        await handle_playback_resume()
+                    elif command_type == "PLAYBACK_SEEK":
+                        await handle_playback_seek(data.get("time", 0))
                     else:
                         print(f"ℹ︎ Received unknown JSON command type: {command_type}")
 
-                    continue  # Skip to the next message after handling a command
-
                 except json.JSONDecodeError:
-                    # If it's not JSON, it must be raw data (audio or text)
-                    if isinstance(message, bytes):
-                        await handle_audio_chunk(message)
-                    elif isinstance(message, str) and message.strip():
+                    # If it's not JSON and not bytes, treat as text command
+                    if isinstance(message, str) and message.strip():
                         await handle_text_command(message)
-                    else:
-                        print(
-                            "ℹ︎ Received an empty or non-JSON string message. Ignoring."
-                        )
 
             except Exception as e:
                 print(f"✗ Error processing a message: {e}")
@@ -422,16 +430,14 @@ async def main():
     print("🚀 Starting OmaSign Daemon on ws://localhost:8765")
     print("=" * 60)
 
-    # Start the server immediately
     server = await websockets.serve(handler, "localhost", 8765)
 
     print("✓ Websocket server is now listening")
     print("⏳ Initializing AI services in the background...")
 
-    # Kick off Gemini initialization in background
+    # Initialize Gemini (shared by both translation and STT)
     gemini_handler.ensure_init_started()
 
-    # Keep server running forever
     await asyncio.Future()
 
 
