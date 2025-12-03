@@ -134,8 +134,6 @@ async def start_audio_capture():
         command, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
     )
     print(f"✓ Audio capture process started with PID: {AUDIO_CAPTURE_PROCESS.pid}")
-    # We can optionally monitor stderr in a separate task if needed
-    # asyncio.create_task(log_stderr(AUDIO_CAPTURE_PROCESS.stderr))
 
 
 async def stop_audio_capture():
@@ -151,7 +149,7 @@ async def stop_audio_capture():
             print("⚠ Audio capture process did not terminate gracefully, killing.")
             AUDIO_CAPTURE_PROCESS.kill()
         except ProcessLookupError:
-            pass  # Process was already gone
+            pass
         AUDIO_CAPTURE_PROCESS = None
     else:
         print("ℹ︎ Audio capture is not running.")
@@ -174,10 +172,7 @@ async def get_whisper_model():
                     None, whisper_handler.load_model
                 )
                 await broadcast(
-                    {
-                        "type": "STATUS",
-                        "message": "✓ Whisper model loaded.",
-                    }
+                    {"type": "STATUS", "message": "✓ Whisper model loaded."}
                 )
             except Exception as e:
                 print(f"✗ FATAL: Could not load Whisper model: {e}")
