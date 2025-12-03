@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import websockets
-from stt import whisper_handler
+from stt import whisper_handler, gemini_stt_handler
 from stt.audio_source_detector import AudioDownloader, AudioSourceDetector
 from translation import gemini_handler
 from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
@@ -181,18 +181,8 @@ async def get_whisper_model():
 
 
 async def handle_audio_chunk(chunk: bytes):
-    """
-    Processes a raw audio chunk from ffmpeg.
-    Process:
-    1. Try to detect the audio source
-    2. If it's a downloadable source (YouTube), download and transcribe the full file
-    3. Otherwise, buffer chunks and transcribe in batches for real-time processing
-    """
+    """Processes a raw audio chunk from ffmpeg."""
     global AUDIO_BUFFER
-
-    model = await get_whisper_model()
-    if not model:
-        return
 
     # On first chunk, try to detect the source
     if len(AUDIO_BUFFER) == 0:
@@ -211,7 +201,6 @@ async def handle_audio_chunk(chunk: bytes):
             audio_file = await AUDIO_DOWNLOADER.download_audio(source_info)
 
             if audio_file:
-                # We got the full audio! Transcribe it all at once
                 await broadcast(
                     {
                         "type": "INFO",
@@ -221,86 +210,206 @@ async def handle_audio_chunk(chunk: bytes):
 
                 loop = asyncio.get_event_loop()
 
-                # Transcribe with callback for progress
-                def segment_callback(segment):
-                    text = segment.text.strip()
-                    if text:
-                        print(f"🎤 Segment: '{text}'")
-                        # We'll batch these and send them together
-
+                # Try Gemini first, then fall back to Whisper
                 try:
-                    full_text = await loop.run_in_executor(
-                        None,
-                        whisper_handler.transcribe_file,
-                        audio_file,
-                        segment_callback,
+                    print("🔍 Attempting Gemini STT...")
+                    full_text, timestamps = (
+                        await gemini_stt_handler.transcribe_with_timestamps(audio_file)
                     )
 
-                    if full_text:
-                        print(f"✓ Full transcription complete: {len(full_text)} chars")
-                        await process_and_broadcast_text(full_text)
-                        # Clear buffer since we transcribed the whole thing
+                    if full_text and timestamps:
+                        print(
+                            f"✓ Gemini transcription complete: {len(full_text)} chars, {len(timestamps)} segments"
+                        )
+                        await process_and_broadcast_with_timestamps(
+                            full_text, timestamps
+                        )
                         AUDIO_BUFFER.clear()
                         return
+                    else:
+                        print("⚠ Gemini returned empty result, falling back to Whisper")
 
                 except Exception as e:
-                    print(f"✗ Error transcribing full file: {e}")
-                    # Fall through to streaming mode
+                    print(f"⚠ Gemini STT failed ({e}), falling back to Whisper...")
+
+                # Fallback to Whisper
+                model = await get_whisper_model()
+                if model:
+                    try:
+                        full_text = await loop.run_in_executor(
+                            None,
+                            whisper_handler.transcribe_file,
+                            audio_file,
+                            None,
+                        )
+
+                        if full_text:
+                            print(
+                                f"✓ Whisper transcription complete: {len(full_text)} chars"
+                            )
+                            await process_and_broadcast_text(full_text)
+                            AUDIO_BUFFER.clear()
+                            return
+
+                    except Exception as e:
+                        print(f"✗ Error transcribing full file: {e}")
 
     # Streaming mode: buffer chunks and transcribe periodically
     AUDIO_BUFFER.extend(chunk)
 
-    # When buffer is full enough, transcribe it
     if len(AUDIO_BUFFER) >= BUFFER_SIZE:
         chunk_to_transcribe = bytes(AUDIO_BUFFER)
         AUDIO_BUFFER.clear()
 
+        # Try Gemini for streaming, fall back to Whisper
         loop = asyncio.get_event_loop()
+
         try:
-            transcribed_text = await loop.run_in_executor(
-                None, whisper_handler.transcribe_audio_chunk, model, chunk_to_transcribe
+            transcribed_text = await gemini_stt_handler.transcribe_chunk_stream(
+                chunk_to_transcribe
             )
-
             if transcribed_text:
-                print(f"🎤 Transcribed Segment: '{transcribed_text}'")
+                print(f"🎤 Gemini Transcribed Segment: '{transcribed_text}'")
                 await process_and_broadcast_text(transcribed_text)
-
+                return
         except Exception as e:
-            print(f"✗ Error during audio transcription: {e}")
+            print(f"⚠ Gemini streaming failed, using Whisper: {e}")
+
+        # Fallback to Whisper for streaming
+        model = await get_whisper_model()
+        if model:
+            try:
+                transcribed_text = await loop.run_in_executor(
+                    None,
+                    whisper_handler.transcribe_audio_chunk,
+                    model,
+                    chunk_to_transcribe,
+                )
+
+                if transcribed_text:
+                    print(f"🎤 Whisper Transcribed Segment: '{transcribed_text}'")
+                    await process_and_broadcast_text(transcribed_text)
+
+            except Exception as e:
+                print(f"✗ Error during audio transcription: {e}")
 
 
 async def handle_text_command(message: str):
-    """Handles text-based commands, like from wl-paste or JSON commands."""
+    """Handles text-based commands."""
     try:
         data = json.loads(message)
 
-        # Handle special commands
         if data.get("type") == "STOP_STREAM":
-            # Flush any remaining audio buffer
             global AUDIO_BUFFER
             if len(AUDIO_BUFFER) > 0:
                 print("ℹ︎ Flushing audio buffer...")
                 AUDIO_BUFFER.clear()
             return
 
-        # Handle other JSON commands here
-
     except json.JSONDecodeError:
-        # Assume raw text is for translation
         if message.strip():
             print(f"📥 Received text for translation: '{message.strip()[:70]}...'")
             await process_and_broadcast_text(message.strip())
 
 
+async def handle_playback_pause():
+    """Handle pause command from frontend."""
+    global is_paused, paused_at_time, current_playback_start_time
+
+    if current_playback_start_time and not is_paused:
+        paused_at_time = asyncio.get_event_loop().time() - current_playback_start_time
+        is_paused = True
+        print(f"⏸️ Playback paused at {paused_at_time:.2f}s")
+        await broadcast({"type": "PLAYBACK_PAUSE"})
+
+
+async def handle_playback_resume():
+    """Handle resume command from frontend."""
+    global is_paused, current_playback_start_time, paused_at_time
+
+    if is_paused:
+        current_playback_start_time = asyncio.get_event_loop().time() - paused_at_time
+        is_paused = False
+        print(f"▶️ Playback resumed from {paused_at_time:.2f}s")
+        await broadcast({"type": "PLAYBACK_RESUME"})
+
+
+async def handle_playback_seek(time: float):
+    """Handle seek command from frontend."""
+    global current_playback_start_time, paused_at_time, is_paused
+
+    if is_paused:
+        paused_at_time = time
+    else:
+        current_playback_start_time = asyncio.get_event_loop().time() - time
+
+    print(f"⏩ Seeked to {time:.2f}s")
+    await broadcast({"type": "PLAYBACK_SEEK", "time": time})
+
+
+async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
+    """Process text with timestamps from Gemini STT."""
+    global current_playback_start_time, is_paused, paused_at_time
+
+    await broadcast(
+        {"type": "INFO", "message": "🧠 Processing transcription with timestamps..."}
+    )
+
+    try:
+        # Convert timestamps to chunks format
+        chunks = []
+        for i, segment in enumerate(timestamps):
+            chunks.append(
+                {
+                    "text": segment.get("text", ""),
+                    "timestamp": segment.get(
+                        "start", i * 3
+                    ),  # Use start time or estimate
+                }
+            )
+
+        # Initialize playback state
+        current_playback_start_time = asyncio.get_event_loop().time()
+        is_paused = False
+        paused_at_time = 0
+
+        await broadcast(
+            {
+                "type": "PLAYBACK_QUEUE",
+                "queue": chunks,
+                "start_time": current_playback_start_time,
+            }
+        )
+
+        print(f"🚀 Sent timestamped playback queue with {len(chunks)} chunks.")
+
+    except Exception as e:
+        print(f"⚠ Error processing timestamps: {e}")
+        await broadcast({"type": "ERROR", "message": str(e)})
+
+
 async def process_and_broadcast_text(text: str):
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
+    global current_playback_start_time, is_paused, paused_at_time
+
     await broadcast({"type": "INFO", "message": "🧠 Processing text..."})
+
     try:
-        # Process text into chunks
         chunks = await gemini_handler.process_text_into_chunks(text)
 
-        # TODO: Get pose URLs
-        await broadcast({"type": "PLAYBACK_QUEUE", "queue": chunks})
+        # Initialize playback state
+        current_playback_start_time = asyncio.get_event_loop().time()
+        is_paused = False
+        paused_at_time = 0
+
+        await broadcast(
+            {
+                "type": "PLAYBACK_QUEUE",
+                "queue": chunks,
+                "start_time": current_playback_start_time,
+            }
+        )
+
         print(f"🚀 Sent playback queue with {len(chunks)} chunks.")
 
     except Exception as e:
