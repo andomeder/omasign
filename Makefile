@@ -191,6 +191,8 @@ restart: stop run
 
 run: stop start-servers start-ui
 
+run-quiet: stop start-servers-quiet start-ui
+
 start-servers: check-servers
 	@if [ -z "$(TRANSLATE_DIR)" ]; then \
 		printf "$(RED)✗ sign.mt frontend not found in ../translate or ../sign-translate$(NC)\n"; \
@@ -202,6 +204,23 @@ start-servers: check-servers
 	@printf "$(YELLOW)Starting OmaSign daemon...$(NC)\n"
 	@kitty --title "OmaSign Daemon" -e sh -c '$(PYTHON_BIN) $(PROJECT_DIR)/daemon/app.py; read -p "Daemon stopped. Press Enter to close..."' &
 	
+	@$(MAKE) wait-for-services
+
+start-servers-quiet: check-servers
+	@if [ -z "$(TRANSLATE_DIR)" ]; then \
+		printf "$(RED)✗ sign.mt frontend not found in ../translate or ../sign-translate$(NC)\n"; \
+		exit 1; \
+	fi
+	@mkdir -p $(PROJECT_DIR)/cache
+	@printf "$(GREEN)--- Launching Background Services (Quiet) ---$(NC)\n"
+	@printf "$(YELLOW)Starting sign.mt frontend server (background)...$(NC)\n"
+	@nohup bash -c "cd $(TRANSLATE_DIR) && npm start" > $(PROJECT_DIR)/cache/frontend.log 2>&1 &
+	@printf "$(YELLOW)Starting OmaSign daemon (background)...$(NC)\n"
+	@nohup $(PYTHON_BIN) $(PROJECT_DIR)/daemon/app.py > $(PROJECT_DIR)/cache/daemon.log 2>&1 &
+	
+	@$(MAKE) wait-for-services
+
+wait-for-services:
 	@printf "$(YELLOW)Waiting for services to be ready...$(NC)\n"
 
 	@printf "$(YELLOW)Waiting for Daemon (port 8765)...$(NC)\n"
@@ -211,7 +230,7 @@ start-servers: check-servers
 		COUNT=`expr $$COUNT + 1`; \
 		printf "\rWaiting... (%ss) " "$$COUNT"; \
 		if [ $$COUNT -ge 30 ]; then \
-			printf "\n$(RED)✗ Daemon failed to start after 30 seconds. Check the 'OmaSign Daemon' terminal for errors.$(NC)\n"; \
+			printf "\n$(RED)✗ Daemon failed to start after 30 seconds. Check logs/terminals.$(NC)\n"; \
 			make stop; \
 			exit 1; \
 		fi; \
