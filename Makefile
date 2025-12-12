@@ -10,6 +10,9 @@ PYTHON_VERSION := $(shell $(PYTHON) -c 'import sys; print(f"{sys.version_info.ma
 # Global UV install
 UV := uv
 
+# Translate Directory Resolution
+TRANSLATE_DIR := $(shell if [ -d "$(PROJECT_DIR)/../translate" ]; then echo "$(PROJECT_DIR)/../translate"; elif [ -d "$(PROJECT_DIR)/../sign-translate" ]; then echo "$(PROJECT_DIR)/../sign-translate"; else echo ""; fi)
+
 # Binaries from uv-managed environment
 VENV_DIR := $(PROJECT_DIR)/.venv
 PYTHON_BIN := $(VENV_DIR)/bin/python
@@ -189,9 +192,13 @@ restart: stop run
 run: stop start-servers start-ui
 
 start-servers: check-servers
+	@if [ -z "$(TRANSLATE_DIR)" ]; then \
+		printf "$(RED)✗ sign.mt frontend not found in ../translate or ../sign-translate$(NC)\n"; \
+		exit 1; \
+	fi
 	@printf "$(GREEN)--- Launching Background Services ---$(NC)\n"
 	@printf "$(YELLOW)Starting sign.mt frontend server...$(NC)\n"
-	@kitty --title "sign.mt Frontend" -e sh -c 'cd $(PROJECT_DIR)/../translate && npm start' &
+	@kitty --title "sign.mt Frontend" -e sh -c 'cd $(TRANSLATE_DIR) && npm start' &
 	@printf "$(YELLOW)Starting OmaSign daemon...$(NC)\n"
 	@kitty --title "OmaSign Daemon" -e sh -c '$(PYTHON_BIN) $(PROJECT_DIR)/daemon/app.py; read -p "Daemon stopped. Press Enter to close..."' &
 	
@@ -262,8 +269,12 @@ run-renderer:
 	@$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app
 
 run-frontend:
+	@if [ -z "$(TRANSLATE_DIR)" ]; then \
+		printf "$(RED)✗ sign.mt frontend not found in ../translate or ../sign-translate$(NC)\n"; \
+		exit 1; \
+	fi
 	@printf "$(YELLOW)--- Starting sign.mt Frontend (Vite Dev Server) ---$(NC)\n"
-	@cd $(PROJECT_DIR)/../translate && npm start
+	@cd $(TRANSLATE_DIR) && npm start
 
 stop:
 	@printf "$(YELLOW)--- Stopping OmaSign Services ---$(NC)\n"
