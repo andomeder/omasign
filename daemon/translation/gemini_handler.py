@@ -69,12 +69,14 @@ async def wait_for_init(timeout=None):
 # -- Fallback chunking --
 def simple_chunk_text(text: str) -> list[dict]:
     """A reliable, non-AI fallback for chunking text."""
-    # Split by sentences, but also handle newlines as potential breaks.
+    # Split by sentences, handle newlines as potential breaks.
     sentences = text.replace("\n", ". ").split(".")
     chunks = []
     current_chunk_text = []
     char_count = 0
-    timestamp_counter = 0  # simple counter for ordering
+    timestamp_counter = (
+        0  # simple counter for ordering TODO: make this configurable and better
+    )
 
     for sentence in sentences:
         sentence = sentence.strip()
