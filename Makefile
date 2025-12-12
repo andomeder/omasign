@@ -24,7 +24,7 @@ YELLOW := \033[1;33m
 NC := \033[0m # No Color
 
 # -- Phony Targets --
-.PHONY: all setup check-tools check-uv venv install-whisper-cpp \
+.PHONY: all setup check-tools check-uv venv install-pywhispercpp \
         inject-configs build-rust run run-daemon run-control run-renderer \
         start-servers start-ui test clean clean-cache clean-all help run-frontend \
 				install-desktop uninstall-desktop
@@ -53,7 +53,7 @@ help:
 	@printf "  make clean-all     - Remove everything (including venv)\n"
 
 # -- Setup (Master Target) --
-setup: check-tools check-uv venv install-whisper-cpp inject-configs build-rust install-desktop
+setup: check-tools check-uv venv install-pywhispercpp inject-configs build-rust install-desktop
 	@printf "$(GREEN)✓ Setup complete!$(NC)\n"
 	@printf "\n"
 	@printf "$(YELLOW)Next steps:$(NC)\n"
@@ -112,18 +112,22 @@ venv: .venv/pyvenv.cfg
 	fi
 	@printf "$(GREEN)✓ Python environment synced$(NC)\n"
 
-# Special handling for whisper-cpp-python
-install-whisper-cpp: venv
-	@printf "$(YELLOW)--- Installing whisper-cpp-python ---$(NC)\n"
-	@if $(PYTHON_BIN) -c "import whisper_cpp" 2>/dev/null; then \
-		printf "$(GREEN)✓ whisper-cpp-python already installed$(NC)\n"; \
+# Special handling for pywhispercpp with hardware acceleration
+install-pywhispercpp: venv
+	@printf "$(YELLOW)--- Installing pywhispercpp with HW Acceleration Support ---$(NC)\n"
+	@if [ -n "$$(lspci | grep -i nvidia)" ] && command -v nvcc &> /dev/null; then \
+		printf "$(GREEN)✓ NVIDIA GPU detected. Installing with CUDA support...$(NC)\n"; \
+		GGML_CUDA=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+	elif [ -n "$$(lspci | grep -i 'vga.*intel')" ] || [ -n "$$(lspci | grep -i 'vga.*amd')" ]; then \
+		printf "$(GREEN)✓ Intel/AMD GPU detected. Installing with Vulkan support...$(NC)\n"; \
+		GGML_VULKAN=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+	elif [ -n "$$(uname -s | grep Darwin)" ]; then \
+		printf "$(GREEN)✓ macOS detected. Installing with CoreML support...$(NC)\n"; \
+		WHISPER_COREML=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
 	else \
-		printf "$(YELLOW)Installing whisper-cpp-python with CMake workaround...$(NC)\n"; \
-		CMAKE_POLICY_VERSION_MINIMUM=3.5 $(UV) add whisper-cpp-python || { \
-			printf "$(RED)✗ Failed to install whisper-cpp-python$(NC)\n"; \
-			printf "$(YELLOW)Note: This package requires CMake and may fail on some systems.$(NC)\n"; \
-			printf "$(YELLOW)Continuing anyway - you can use openai-whisper instead.$(NC)\n"; \
-		}; \
+		printf "$(YELLOW)⚠ No dedicated GPU/Accelerator detected or drivers missing.$(NC)\n"; \
+		printf "$(YELLOW)Installing with OpenBLAS support for CPU optimization...$(NC)\n"; \
+		GGML_BLAS=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
 	fi
 
 # -- Configuration Symlinking --
