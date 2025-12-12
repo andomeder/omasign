@@ -1,0 +1,10 @@
+#custom-omasign-captions {
+  background-color: @background;
+  color: #c678dd;
+  border-radius: 16px;
+  padding: 0 10px;
+  margin: 5px 0;
+  margin-left: 8px;
+  border: solid 2px;
+  border-color: #76520e;
+}

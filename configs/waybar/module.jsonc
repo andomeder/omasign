@@ -1,0 +1,6 @@
+  "custom/omasign-captions": {
+    "format": "  {}",
+    "exec": "cat /tmp/omasign_caption.txt 2>/dev/null || echo '...'",
+    "interval": 1,
+    "tooltip": false
+  },

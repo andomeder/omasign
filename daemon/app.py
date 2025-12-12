@@ -406,6 +406,20 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
 
 async def process_and_broadcast_text(text: str):
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
+    # Export text for Waybar
+    try:
+        with open("/tmp/omasign_caption.txt", "w") as f:
+            f.write(text[:80] + "..." if len(text) > 80 else text)
+    except Exception as e:
+        print(f"⚠ Failed to write caption file: {e}")
+    """Orchestrates the text-to-sign pipeline and broadcasts results."""
+    # Export text for Waybar
+    try:
+        with open("/tmp/omasign_caption.txt", "w") as f:
+            f.write(text[:80] + "..." if len(text) > 80 else text)
+    except Exception as e:
+        print(f"⚠ Failed to write caption file: {e}")
+    """Orchestrates the text-to-sign pipeline and broadcasts results."""
     global current_playback_start_time, is_paused, paused_at_time, current_session_chunks, last_chunk_timestamp
 
     try:
