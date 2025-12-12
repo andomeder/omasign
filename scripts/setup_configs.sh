@@ -63,13 +63,12 @@ inject_config "$HYPRLOCK_FILE" "$HYPRLOCK_HEADER" "$HYPRLOCK_CONTENT"
 WINDOWS_FILE="$HOME/.config/hypr/windows.conf"
 WINDOWS_HEADER="# --- OmaSign Window Rules ---"
 read -r -d '' WINDOWS_CONTENT << EOM
-# Rule for the OmaSign Renderer window
-# Set initial size, position, and make it float by default.
-windowrulev2 = float, title:^(OmaSign Signer)$
-windowrulev2 = size 420 480, title:^(OmaSign Signer)$
-windowrulev2 = move 75% 95%, title:^(OmaSign Signer)$
-windowrulev2 = pin, title:^(OmaSign Signer)$
-windowrulev2 = workspace special:omasign silent, title:^(OmaSign Signer)$
+# --- OmaSign Window Rules ---
+windowrulev2 = float,initialClass:^(chrome-localhost__renderer)(.*)$
+windowrulev2 = size 320 380,initialClass:^(chrome-localhost__renderer)(.*)$
+windowrulev2 = move 75% 48%,initialClass:^(chrome-localhost__renderer)(.*)$
+windowrulev2 = pin,initialClass:^(chrome-localhost__renderer)(.*)$
+windowrulev2 = workspace special:omasign silent,initialClass:^(chrome-localhost__renderer)(.*)$
 EOM
 inject_config "$WINDOWS_FILE" "$WINDOWS_HEADER" "$WINDOWS_CONTENT"
 
