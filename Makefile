@@ -222,10 +222,20 @@ start-ui:
 	@if [ -f "$(PROJECT_DIR)/control/sign_control/target/release/sign_control" ]; then \
 		kitty --title "OmaSign Control" $(PROJECT_DIR)/control/sign_control/target/release/sign_control & \
 	fi
-	@if [ -f "$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app" ]; then \
-		$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app & \
-	fi
+	@sleep 2  # Wait for sign.mt to be ready
+	chromium --app=http://localhost:4200/renderer \
+		--window-size=420,480 \
+		--window-position=1400,800 \
+		--new-window \
+		--disable-session-crashed-bubble \
+		--disable-infobars &
+	
 	@printf "$(GREEN)✓ UI components launched.$(NC)\n"
+
+	# @if [ -f "$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app" ]; then \
+	# 	$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app & \
+	# fi
+	# @printf "$(GREEN)✓ UI components launched.$(NC)\n"
 
 check-servers:
 	@if pgrep -f "[v]ite|[d]aemon/app.py|[s]ign.mt" > /dev/null; then \
@@ -261,6 +271,7 @@ stop:
 	@pkill -f "[d]aemon/app.py" || true
 	@pkill -f "[s]ign_control" || true
 	@pkill -f "[s]igner-window/src-tauri/target/release/app" || true
+	@pkill -f "[h]ttp://localhost:4200/renderer" || true
 	@sleep 0.5
 	@printf "$(GREEN)✓ Services stopped$(NC)\n"
 
