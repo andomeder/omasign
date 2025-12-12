@@ -193,6 +193,7 @@ This prototype is the foundation for a fully-featured accessible operating envir
 
 This project would not be possible without the incredible open-source work of others:
 
+
 - The **`sign.mt`** team for their groundbreaking sign language translation models and frontend
 - The **Hyprland** and **Omarchy** developers for creating a powerful and scriptable desktop environment.
 - The creators of `yt-dlp`, `ffmpeg`, `whisper.cpp`, and all the other tools that power this system.
