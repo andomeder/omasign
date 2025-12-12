@@ -80,14 +80,16 @@
       <div id="status">Initializing...</div>
     </div>
 
-    <!-- Load pose-format library from CDN -->
     <script type="module">
-      import { Pose } from "https://cdn.jsdelivr.net/npm/pose-format@0.1.10/+esm";
+      // Import local pose-format library
+      import { Pose } from "./lib/pose-format/index.js";
 
       const canvas = document.getElementById("canvas");
       const ctx = canvas.getContext("2d");
       const status = document.getElementById("status");
       const spinner = document.getElementById("spinner");
+
+      console.log("✓ Loaded pose-format library");
 
       let currentPose = null;
       let currentFrame = 0;
@@ -170,7 +172,7 @@
             face: { r: 255, g: 193, b: 7 }, // Amber
           };
 
-          // Simple skeleton connections (this is simplified - real pose has more connections)
+          // Simple skeleton connections
           const connections = [
             // Torso
             [0, 1],
