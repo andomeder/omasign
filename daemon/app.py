@@ -28,6 +28,8 @@ AUDIO_CAPTURE_PROCESS = None
 current_playback_start_time = None
 is_paused = False
 paused_at_time = 0
+current_session_chunks = []  # Accumulate chunks for current session
+last_chunk_timestamp = 0  # Track the last timestamp we assigned
 
 
 # -- Websocket Handlers --
@@ -118,12 +120,18 @@ async def handler(websocket):
 
 
 async def start_audio_capture():
-    global AUDIO_CAPTURE_PROCESS
+    global AUDIO_CAPTURE_PROCESS, current_session_chunks, last_chunk_timestamp, current_playback_start_time
     if AUDIO_CAPTURE_PROCESS and AUDIO_CAPTURE_PROCESS.returncode is None:
         print("ℹ︎ Audio capture is already running.")
         return
 
     print("▶️ Starting audio capture...")
+
+    # Reset session state
+    current_session_chunks = []
+    last_chunk_timestamp = 0
+    current_playback_start_time = asyncio.get_event_loop().time()
+
     await broadcast({"type": "STATUS", "message": "▶️ Audio capture started."})
 
     command = (
@@ -137,13 +145,18 @@ async def start_audio_capture():
 
 
 async def stop_audio_capture():
-    global AUDIO_CAPTURE_PROCESS
+    global AUDIO_CAPTURE_PROCESS, current_session_chunks, last_chunk_timestamp
     if AUDIO_CAPTURE_PROCESS and AUDIO_CAPTURE_PROCESS.returncode is None:
         print("⏹️ Stopping audio capture...")
         try:
             AUDIO_CAPTURE_PROCESS.terminate()
             await asyncio.wait_for(AUDIO_CAPTURE_PROCESS.wait(), timeout=5.0)
             print("✓ Audio capture process stopped.")
+
+            # Clear session state
+            current_session_chunks = []
+            last_chunk_timestamp = 0
+
             await broadcast({"type": "STATUS", "message": "⏹️ Audio capture stopped."})
         except asyncio.TimeoutError:
             print("⚠ Audio capture process did not terminate gracefully, killing.")
@@ -393,27 +406,43 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
 
 async def process_and_broadcast_text(text: str):
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
-    global current_playback_start_time, is_paused, paused_at_time
-
-    await broadcast({"type": "INFO", "message": "🧠 Processing text..."})
+    global current_playback_start_time, is_paused, paused_at_time, current_session_chunks, last_chunk_timestamp
 
     try:
         chunks = await gemini_handler.process_text_into_chunks(text)
 
-        # Initialize playback state
-        current_playback_start_time = asyncio.get_event_loop().time()
-        is_paused = False
-        paused_at_time = 0
+        # If this is the first chunk, initialize timing
+        if current_playback_start_time is None:
+            current_playback_start_time = asyncio.get_event_loop().time()
+            is_paused = False
+            paused_at_time = 0
 
-        await broadcast(
-            {
-                "type": "PLAYBACK_QUEUE",
-                "queue": chunks,
-                "start_time": current_playback_start_time,
-            }
-        )
+            # First chunk always starts at 0
+            for chunk in chunks:
+                chunk["timestamp"] = last_chunk_timestamp
+                last_chunk_timestamp += 4
+                current_session_chunks.append(chunk)
 
-        print(f"🚀 Sent playback queue with {len(chunks)} chunks.")
+            await broadcast(
+                {
+                    "type": "PLAYBACK_QUEUE",
+                    "queue": current_session_chunks,
+                    "start_time": current_playback_start_time,
+                }
+            )
+            print(f"🚀 Started playback queue with {len(chunks)} chunks.")
+        else:
+            # Just append sequentially - don't skip ahead
+            # The frontend will handle playback timing
+            for chunk in chunks:
+                chunk["timestamp"] = last_chunk_timestamp
+                last_chunk_timestamp += 4
+                current_session_chunks.append(chunk)
+
+            await broadcast({"type": "PLAYBACK_APPEND", "chunks": chunks})
+            print(
+                f"➕ Appended {len(chunks)} chunks at t={chunks[0]['timestamp']:.1f}s (total: {len(current_session_chunks)})"
+            )
 
     except Exception as e:
         print(f"⚠ Error in text translation pipeline: {e}")
