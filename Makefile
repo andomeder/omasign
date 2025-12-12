@@ -115,17 +115,42 @@ venv: .venv/pyvenv.cfg
 # Special handling for pywhispercpp with hardware acceleration
 install-pywhispercpp: venv
 	@printf "$(YELLOW)--- Installing pywhispercpp with HW Acceleration Support ---$(NC)\n"
+	
+	@# 1. NVIDIA CUDA Check (Priority 1)
 	@if [ -n "$$(lspci | grep -i nvidia)" ] && command -v nvcc &> /dev/null; then \
 		printf "$(GREEN)✓ NVIDIA GPU detected. Installing with CUDA support...$(NC)\n"; \
 		GGML_CUDA=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
-	elif [ -n "$$(lspci | grep -i 'vga.*intel')" ] || [ -n "$$(lspci | grep -i 'vga.*amd')" ]; then \
-		printf "$(GREEN)✓ Intel/AMD GPU detected. Installing with Vulkan support...$(NC)\n"; \
-		GGML_VULKAN=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+	\
+	@# 2. Vulkan Check (Priority 2)
+	elif command -v vulkaninfo &> /dev/null; then \
+		VULKAN_SUMMARY=$$(vulkaninfo --summary 2>/dev/null); \
+		if echo "$$VULKAN_SUMMARY" | grep -q "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU"; then \
+			printf "$(GREEN)✓ Discrete Vulkan GPU detected. Installing with Vulkan support...$(NC)\n"; \
+			GGML_VULKAN=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+		elif echo "$$VULKAN_SUMMARY" | grep -q "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU" && \
+		     echo "$$VULKAN_SUMMARY" | grep -iE "Arc|Radeon|Iris|Apple"; then \
+			printf "$(GREEN)✓ High-performance Integrated GPU detected (Arc/Radeon/Iris). Installing with Vulkan support...$(NC)\n"; \
+			GGML_VULKAN=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+		else \
+			printf "$(YELLOW)⚠ Vulkan detected but appears to be a weak integrated GPU or software rasterizer.$(NC)\n"; \
+			printf "$(YELLOW)Falling back to CPU OpenBLAS for stability/performance.$(NC)\n"; \
+			GGML_BLAS=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+		fi; \
+	\
+	@# 3. macOS Check
 	elif [ -n "$$(uname -s | grep Darwin)" ]; then \
 		printf "$(GREEN)✓ macOS detected. Installing with CoreML support...$(NC)\n"; \
 		WHISPER_COREML=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+	\
+	@# 4. Fallback if vulkaninfo is missing but we see clues in lspci
+	elif [ -n "$$(lspci | grep -iE 'Arc|Radeon|NVIDIA')" ]; then \
+		printf "$(YELLOW)⚠ High-end GPU name detected in lspci but 'vulkaninfo'/'nvcc' missing.$(NC)\n"; \
+		printf "$(YELLOW)Attempting Vulkan build anyway...$(NC)\n"; \
+		GGML_VULKAN=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
+	\
+	@# 5. Default CPU
 	else \
-		printf "$(YELLOW)⚠ No dedicated GPU/Accelerator detected or drivers missing.$(NC)\n"; \
+		printf "$(YELLOW)⚠ No dedicated accelerator detected.$(NC)\n"; \
 		printf "$(YELLOW)Installing with OpenBLAS support for CPU optimization...$(NC)\n"; \
 		GGML_BLAS=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall; \
 	fi
