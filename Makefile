@@ -66,13 +66,7 @@ setup: check-tools check-uv venv install-pywhispercpp inject-configs build-rust 
 
 # -- Dependency Checks --
 check-tools:
-	@printf "$(YELLOW)--- Checking System Dependencies ---$(NC)\n"
-	@FAIL=0; \
-	for tool in git rustc cargo npm ffmpeg websocat wl-paste cmake; do \
-		command -v $$tool >/dev/null 2>&1 || { printf "$(RED)✗ $$tool not found.$(NC)\n"; FAIL=1; }; \
-	done; \
-	if [ $$FAIL -eq 1 ]; then printf "$(RED)Please install missing dependencies. Aborting.$(NC)\n"; exit 1; fi
-	@printf "$(GREEN)✓ All system dependencies found$(NC)\n"
+	@bash $(PROJECT_DIR)/scripts/check_dependencies.sh
 
 check-uv:
 	@printf "$(YELLOW)--- Checking uv Installation ---$(NC)\n"
