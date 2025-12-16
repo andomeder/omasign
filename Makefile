@@ -109,8 +109,6 @@ venv: .venv/pyvenv.cfg
 # Special handling for pywhispercpp with hardware acceleration
 install-pywhispercpp: venv
 	@printf "$(YELLOW)--- Installing pywhispercpp with HW Acceleration Support ---$(NC)\n"
-	
-	@# 1. NVIDIA CUDA Check (Priority 1)
 	@if [ -n "$$(lspci | grep -i nvidia)" ] && command -v nvcc &> /dev/null; then \
 		printf "$(GREEN)✓ NVIDIA GPU detected. Installing with CUDA support...$(NC)\n"; \
 		GGML_CUDA=1 $(UV) pip install git+https://github.com/absadiki/pywhispercpp --force-reinstall --no-cache; \
