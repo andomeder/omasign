@@ -114,5 +114,4 @@ if [ -f "$WAYBAR_STYLE" ] && [ -f "$STYLE_TEMPLATE" ]; then
 fi
 
 # --- Finalize ---
-chmod +x "$PROJECT_DIR"/scripts/*.sh
-printf "  ${GREEN}✓ Scripts made executable${NC}\n"
+printf "${GREEN}✓ Configuration setup complete${NC}\n"

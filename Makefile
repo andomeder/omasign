@@ -27,7 +27,7 @@ NC := \033[0m # No Color
 .PHONY: all setup check-tools check-uv venv install-pywhispercpp \
         inject-configs build-rust run run-daemon run-control run-renderer \
         start-servers start-ui test test-scripts clean clean-cache clean-all help run-frontend \
-				install-desktop uninstall-desktop
+				install-desktop uninstall-desktop fix-permissions
 
 # -- Default Targets --
 all: setup
@@ -55,7 +55,7 @@ help:
 	@printf "  make clean-all     - Remove everything (including venv)\n"
 
 # -- Setup (Master Target) --
-setup: check-tools check-uv venv install-pywhispercpp inject-configs build-rust install-desktop
+setup: fix-permissions check-tools check-uv venv install-pywhispercpp inject-configs build-rust install-desktop
 	@printf "$(GREEN)✓ Setup complete!$(NC)\n"
 	@printf "\n"
 	@printf "$(YELLOW)Next steps:$(NC)\n"
@@ -77,6 +77,13 @@ check-uv:
 		curl -LsSf https://astral.sh/uv/install.sh | sh; \
 	}
 	@printf "$(GREEN)✓ uv found: $$(uv --version)$(NC)\n"
+
+# -- Fix Permissions --
+fix-permissions:
+	@printf "$(YELLOW)--- Fixing script permissions ---$(NC)\n"
+	@chmod +x $(PROJECT_DIR)/scripts/*.sh
+	@chmod +x $(PROJECT_DIR)/tests/*.sh 2>/dev/null || true
+	@printf "$(GREEN)✓ Scripts made executable$(NC)\n"
 
 # -- Python Environment Setup --
 .venv/pyvenv.cfg:
@@ -204,9 +211,9 @@ restart: stop run
 # 	@printf "$(GREEN)✓ All services launched. Use 'make stop' to terminate.$(NC)\n"
 #
 
-run: stop start-servers start-ui
+run: fix-permissions stop start-servers start-ui
 
-run-quiet: stop start-servers-quiet start-ui
+run-quiet: fix-permissions stop start-servers-quiet start-ui
 
 start-servers: check-servers
 	@if [ -z "$(TRANSLATE_DIR)" ]; then \
@@ -337,7 +344,7 @@ test: venv
 		exit 1; \
 	fi
 
-test-scripts:
+test-scripts: fix-permissions
 	@printf "$(YELLOW)--- Running Script Tests ---$(NC)\n"
 	@bash $(PROJECT_DIR)/tests/test_scripts.sh
 
