@@ -2,6 +2,8 @@
 # Toggle OmaSign Signer window visibility
 # Uses pin/unpin since pinned windows can't be moved to other workspaces
 
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+
 WINDOW_ADDR=$(hyprctl clients -j | jq -r '.[] | select(.initialClass | startswith("chrome-localhost__renderer")) | .address')
 
 if [ -z "$WINDOW_ADDR" ]; then
@@ -20,29 +22,17 @@ if [ "$IS_PINNED" = "true" ]; then
     notify-send -t 1500 "OmaSign" "Signer Hidden"
 else
     # Currently hidden -> Show it
-    # Get current monitor resolution for positioning
-    read MON_WIDTH MON_HEIGHT <<< $(hyprctl monitors -j | jq -r '.[] | select(.focused == true) | "\(.width) \(.height)"')
-    
-    # Target Window Size (must match omasign.conf)
-    WIN_WIDTH=320
-    WIN_HEIGHT=380
-    PADDING=20
-    
-    # Calculate position for bottom-right alignment
-    TARGET_X=$((MON_WIDTH - WIN_WIDTH - PADDING))
-    TARGET_Y=$((MON_HEIGHT - WIN_HEIGHT - PADDING))
-
     # Get current workspace ID
     CURRENT_WS=$(hyprctl activeworkspace -j | jq -r '.id')
 
-    # Move window from special workspace to current workspace (not toggle!)
+    # Move window from special workspace to current workspace
     hyprctl dispatch movetoworkspacesilent "$CURRENT_WS,address:$WINDOW_ADDR"
     
-    # Now pin it so it stays visible across workspaces
+    # Pin it so it stays visible across workspaces
     hyprctl dispatch pin "address:$WINDOW_ADDR"
     
-    # Position in bottom-right corner
-    hyprctl dispatch movewindowpixel "exact $TARGET_X $TARGET_Y,address:$WINDOW_ADDR"
+    # Position and size based on current monitor
+    "$SCRIPT_DIR/position_signer.sh"
     
     notify-send -t 1500 "OmaSign" "Signer Shown"
 fi
