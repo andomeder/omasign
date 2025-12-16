@@ -315,6 +315,7 @@ stop:
 	@pkill -f "[s]ign_control" || true
 	@pkill -f "[s]igner-window/src-tauri/target/release/app" || true
 	@pkill -f "[h]ttp://localhost:4200/renderer" || true
+	@rm -f /tmp/omasign_caption.txt
 	@sleep 0.5
 	@printf "$(GREEN)✓ Services stopped$(NC)\n"
 

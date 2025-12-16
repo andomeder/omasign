@@ -68,9 +68,7 @@ async def handler(websocket):
             request_path = "/"
 
         if request_path == "/":
-            await websocket.send(
-                json.dumps({"type": "INFO", "message": "OmaSign Hub Connected."})
-            )
+            await websocket.send(json.dumps({"type": "INFO", "message": "OmaSign Hub Connected."}))
 
         # Listen for incoming messages
         async for message in websocket:
@@ -120,7 +118,11 @@ async def handler(websocket):
 
 
 async def start_audio_capture():
-    global AUDIO_CAPTURE_PROCESS, current_session_chunks, last_chunk_timestamp, current_playback_start_time
+    global \
+        AUDIO_CAPTURE_PROCESS, \
+        current_session_chunks, \
+        last_chunk_timestamp, \
+        current_playback_start_time
     if AUDIO_CAPTURE_PROCESS and AUDIO_CAPTURE_PROCESS.returncode is None:
         print("ℹ︎ Audio capture is already running.")
         return
@@ -176,17 +178,11 @@ async def get_whisper_model():
 
     async with MODEL_LOADING_LOCK:
         if WHISPER_MODEL is None:
-            await broadcast(
-                {"type": "STATUS", "message": "⏳ Loading Whisper model..."}
-            )
+            await broadcast({"type": "STATUS", "message": "⏳ Loading Whisper model..."})
             loop = asyncio.get_event_loop()
             try:
-                WHISPER_MODEL = await loop.run_in_executor(
-                    None, whisper_handler.load_model
-                )
-                await broadcast(
-                    {"type": "STATUS", "message": "✓ Whisper model loaded."}
-                )
+                WHISPER_MODEL = await loop.run_in_executor(None, whisper_handler.load_model)
+                await broadcast({"type": "STATUS", "message": "✓ Whisper model loaded."})
             except Exception as e:
                 print(f"✗ FATAL: Could not load Whisper model: {e}")
                 import traceback
@@ -229,17 +225,15 @@ async def handle_audio_chunk(chunk: bytes):
                 # Try Gemini first, then fall back to Whisper
                 try:
                     print("🔍 Attempting Gemini STT...")
-                    full_text, timestamps = (
-                        await gemini_stt_handler.transcribe_with_timestamps(audio_file)
+                    full_text, timestamps = await gemini_stt_handler.transcribe_with_timestamps(
+                        audio_file
                     )
 
                     if full_text and timestamps:
                         print(
                             f"✓ Gemini transcription complete: {len(full_text)} chars, {len(timestamps)} segments"
                         )
-                        await process_and_broadcast_with_timestamps(
-                            full_text, timestamps
-                        )
+                        await process_and_broadcast_with_timestamps(full_text, timestamps)
                         AUDIO_BUFFER.clear()
                         return
                     else:
@@ -260,9 +254,7 @@ async def handle_audio_chunk(chunk: bytes):
                         )
 
                         if full_text:
-                            print(
-                                f"✓ Whisper transcription complete: {len(full_text)} chars"
-                            )
+                            print(f"✓ Whisper transcription complete: {len(full_text)} chars")
                             await process_and_broadcast_text(full_text)
                             AUDIO_BUFFER.clear()
                             return
@@ -281,9 +273,7 @@ async def handle_audio_chunk(chunk: bytes):
         loop = asyncio.get_event_loop()
 
         try:
-            transcribed_text = await gemini_stt_handler.transcribe_chunk_stream(
-                chunk_to_transcribe
-            )
+            transcribed_text = await gemini_stt_handler.transcribe_chunk_stream(chunk_to_transcribe)
             if transcribed_text:
                 print(f"🎤 Gemini Transcribed Segment: '{transcribed_text}'")
                 await process_and_broadcast_text(transcribed_text)
@@ -367,9 +357,7 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
     """Process text with timestamps from Gemini STT."""
     global current_playback_start_time, is_paused, paused_at_time
 
-    await broadcast(
-        {"type": "INFO", "message": "🧠 Processing transcription with timestamps..."}
-    )
+    await broadcast({"type": "INFO", "message": "🧠 Processing transcription with timestamps..."})
 
     try:
         # Convert timestamps to chunks format
@@ -378,9 +366,7 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
             chunks.append(
                 {
                     "text": segment.get("text", ""),
-                    "timestamp": segment.get(
-                        "start", i * 3
-                    ),  # Use start time or estimate
+                    "timestamp": segment.get("start", i * 3),  # Use start time or estimate
                 }
             )
 
@@ -420,7 +406,12 @@ async def process_and_broadcast_text(text: str):
     except Exception as e:
         print(f"⚠ Failed to write caption file: {e}")
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
-    global current_playback_start_time, is_paused, paused_at_time, current_session_chunks, last_chunk_timestamp
+    global \
+        current_playback_start_time, \
+        is_paused, \
+        paused_at_time, \
+        current_session_chunks, \
+        last_chunk_timestamp
 
     try:
         chunks = await gemini_handler.process_text_into_chunks(text)
@@ -467,6 +458,13 @@ async def main():
     print("=" * 60)
     print("🚀 Starting OmaSign Daemon on ws://localhost:8765")
     print("=" * 60)
+
+    # Initialize Waybar caption file
+    try:
+        with open("/tmp/omasign_caption.txt", "w") as f:
+            f.write("OmaSign")
+    except Exception as e:
+        print(f"⚠ Failed to initialize caption file: {e}")
 
     server = await websockets.serve(handler, "localhost", 8765)
 
