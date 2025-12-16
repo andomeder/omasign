@@ -44,6 +44,50 @@ TRANSCRIPT_BUFFER = []
 TRANSCRIPT_BUFFER_LOCK = asyncio.Lock()
 CURRENT_MEDIA_TITLE: Optional[str] = None
 
+# Patterns to filter out (silence, noise, etc.)
+BLANK_PATTERNS = [
+    "[BLANK_AUDIO]",
+    "[SILENCE]",
+    "[MUSIC]",
+    "[APPLAUSE]",
+    "(BLANK_AUDIO)",
+    "(SILENCE)",
+]
+
+
+def is_blank_or_noise(text: str) -> bool:
+    """Check if text is just blank audio markers or noise."""
+    if not text or not text.strip():
+        return True
+
+    # Remove all blank patterns and see what's left
+    cleaned = text.strip()
+    for pattern in BLANK_PATTERNS:
+        cleaned = cleaned.replace(pattern, "")
+
+    # Remove punctuation and whitespace
+    cleaned = cleaned.strip(" .,!?;:")
+
+    # If nothing meaningful left, it's blank
+    return len(cleaned) < 3
+
+
+def clean_text(text: str) -> str:
+    """Remove blank audio markers from text."""
+    cleaned = text
+    for pattern in BLANK_PATTERNS:
+        cleaned = cleaned.replace(pattern, "")
+
+    # Clean up extra whitespace and punctuation
+    import re
+
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"^\s*[.,;:]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s*[.,;:]+\s*$", "", cleaned)
+    cleaned = cleaned.strip()
+
+    return cleaned
+
 
 # -- Config File Handling --
 def load_config():
@@ -318,8 +362,21 @@ async def handle_summarize_chunks(chunks: list):
 
     print(f"📝 Summarizing {len(chunks)} compressed chunks...")
 
+    # Filter out blank/noise chunks before combining
+    filtered_chunks = []
+    for chunk in chunks:
+        chunk_text = chunk.get("text", "")
+        if chunk_text and not is_blank_or_noise(chunk_text):
+            cleaned = clean_text(chunk_text)
+            if cleaned:
+                filtered_chunks.append({**chunk, "text": cleaned})
+
+    if not filtered_chunks:
+        print("⏭️ All chunks were blank/noise, skipping summarization")
+        return
+
     # Combine all chunk texts
-    combined_text = " ".join(chunk.get("text", "") for chunk in chunks)
+    combined_text = " ".join(chunk.get("text", "") for chunk in filtered_chunks)
 
     # Use Gemini to summarize if available
     if gemini_handler.client is not None:
@@ -327,13 +384,13 @@ async def handle_summarize_chunks(chunks: list):
             summarized_chunks = await gemini_handler.process_text_into_chunks(combined_text)
 
             # Preserve original timestamps but use summarized text
-            if summarized_chunks and len(summarized_chunks) <= len(chunks):
+            if summarized_chunks and len(summarized_chunks) <= len(filtered_chunks):
                 for i, summary in enumerate(summarized_chunks):
-                    if i < len(chunks):
-                        summary["timestamp"] = chunks[i].get("timestamp", i * 4)
+                    if i < len(filtered_chunks):
+                        summary["timestamp"] = filtered_chunks[i].get("timestamp", i * 4)
 
                 await broadcast({"type": "PLAYBACK_REPLACE_PENDING", "chunks": summarized_chunks})
-                print(f"✓ Summarized {len(chunks)} chunks into {len(summarized_chunks)}")
+                print(f"✓ Summarized {len(filtered_chunks)} chunks into {len(summarized_chunks)}")
                 return
         except Exception as e:
             print(f"⚠ Summarization failed: {e}")
@@ -341,11 +398,11 @@ async def handle_summarize_chunks(chunks: list):
     # Fallback: just use simple chunking
     simple_chunks = gemini_handler.simple_chunk_text(combined_text)
     for i, chunk in enumerate(simple_chunks):
-        if i < len(chunks):
-            chunk["timestamp"] = chunks[i].get("timestamp", i * 4)
+        if i < len(filtered_chunks):
+            chunk["timestamp"] = filtered_chunks[i].get("timestamp", i * 4)
 
     await broadcast({"type": "PLAYBACK_REPLACE_PENDING", "chunks": simple_chunks})
-    print(f"✓ Simple chunked {len(chunks)} into {len(simple_chunks)}")
+    print(f"✓ Simple chunked {len(filtered_chunks)} into {len(simple_chunks)}")
 
 
 async def start_audio_capture():
@@ -556,9 +613,15 @@ async def handle_audio_chunk(chunk: bytes):
                 except Exception as e:
                     print(f"✗ Error during Whisper transcription: {e}")
 
-        # Broadcast the transcribed text
+        # Filter out blank audio markers and broadcast
         if transcribed_text:
-            await process_and_broadcast_text(transcribed_text)
+            # Clean the text and check if it has meaningful content
+            cleaned_text = clean_text(transcribed_text)
+            if cleaned_text and not is_blank_or_noise(cleaned_text):
+                await process_and_broadcast_text(cleaned_text)
+            else:
+                print(f"⏭️ Skipped blank/noise segment: '{transcribed_text[:50]}...'")
+                await broadcast({"type": "STATUS", "message": "🔇 (silence detected)"})
 
 
 async def handle_text_command(message: str):
@@ -665,6 +728,16 @@ async def process_and_broadcast_text(text: str):
         current_session_chunks, \
         last_chunk_timestamp, \
         current_player_name
+
+    # Early exit if text is blank/noise (extra safeguard)
+    if is_blank_or_noise(text):
+        print(f"⏭️ Skipping blank text in process_and_broadcast_text")
+        return
+
+    # Clean the text before processing
+    text = clean_text(text)
+    if not text:
+        return
 
     # Export text for Waybar
     try:
