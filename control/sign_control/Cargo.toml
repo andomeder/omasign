@@ -1,6 +1,6 @@
 [package]
 name = "sign_control"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["William Obino", "Emmanuel Ochieng", "Harris Mwasi"]
 description = "Real-time sign language translation control hub"
@@ -15,6 +15,8 @@ url = "2.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = "0.4"
+toml = "0.8"
+dirs = "5.0"
 
 [profile.release]
 opt-level = 3
