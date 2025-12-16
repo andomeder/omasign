@@ -229,7 +229,7 @@ start-servers-quiet: check-servers
 	@printf "$(YELLOW)Starting sign.mt frontend server (background)...$(NC)\n"
 	@nohup bash -c "cd $(TRANSLATE_DIR) && npm start" > $(PROJECT_DIR)/cache/frontend.log 2>&1 &
 	@printf "$(YELLOW)Starting OmaSign daemon (background)...$(NC)\n"
-	@nohup $(PYTHON_BIN) $(PROJECT_DIR)/daemon/app.py > $(PROJECT_DIR)/cache/daemon.log 2>&1 &
+	@nohup bash -c "if [ -f /usr/lib/libopenblas.so ]; then export LD_PRELOAD=/usr/lib/libopenblas.so; fi; $(PYTHON_BIN) $(PROJECT_DIR)/daemon/app.py" > $(PROJECT_DIR)/cache/daemon.log 2>&1 &
 	
 	@$(MAKE) wait-for-services
 
