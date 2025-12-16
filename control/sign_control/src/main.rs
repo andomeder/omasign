@@ -13,10 +13,203 @@ use ratatui::{
     Frame, Terminal,
 };
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::protocol::Message};
+
+// --- Theme Colors (Omarchy Gold Rush) ---
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ThemeColors {
+    pub main_bg: String,
+    pub main_fg: String,
+    pub title: String,
+    pub hi_fg: String,
+    pub selected_bg: String,
+    pub selected_fg: String,
+    pub inactive_fg: String,
+    pub border: String,
+    pub border_active: String,
+}
+
+impl Default for ThemeColors {
+    fn default() -> Self {
+        // Omarchy Gold Rush theme
+        Self {
+            main_bg: "#121212".to_string(),
+            main_fg: "#D9D9D9".to_string(),
+            title: "#C9A227".to_string(),
+            hi_fg: "#FAD643".to_string(),
+            selected_bg: "#926C15".to_string(),
+            selected_fg: "#D9D9D9".to_string(),
+            inactive_fg: "#76520E".to_string(),
+            border: "#B69121".to_string(),
+            border_active: "#FAD643".to_string(),
+        }
+    }
+}
+
+impl ThemeColors {
+    fn parse_hex(hex: &str) -> Color {
+        let hex = hex.trim_start_matches('#');
+        if hex.len() == 6 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[0..2], 16),
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+            ) {
+                return Color::Rgb(r, g, b);
+            }
+        }
+        Color::White
+    }
+
+    pub fn main_fg(&self) -> Color {
+        Self::parse_hex(&self.main_fg)
+    }
+
+    pub fn title(&self) -> Color {
+        Self::parse_hex(&self.title)
+    }
+
+    pub fn hi_fg(&self) -> Color {
+        Self::parse_hex(&self.hi_fg)
+    }
+
+    pub fn selected_bg(&self) -> Color {
+        Self::parse_hex(&self.selected_bg)
+    }
+
+    pub fn selected_fg(&self) -> Color {
+        Self::parse_hex(&self.selected_fg)
+    }
+
+    pub fn inactive_fg(&self) -> Color {
+        Self::parse_hex(&self.inactive_fg)
+    }
+
+    pub fn border(&self) -> Color {
+        Self::parse_hex(&self.border)
+    }
+
+    pub fn border_active(&self) -> Color {
+        Self::parse_hex(&self.border_active)
+    }
+}
+
+// --- Configuration ---
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OmaSignConfig {
+    #[serde(default)]
+    pub theme: ThemeColors,
+    #[serde(default = "default_live_only")]
+    pub live_only: bool,
+    #[serde(default = "default_use_gemini")]
+    pub use_gemini: bool,
+    #[serde(default)]
+    pub waybar_border_color: Option<String>,
+}
+
+fn default_live_only() -> bool {
+    true // Live is the default as requested
+}
+
+fn default_use_gemini() -> bool {
+    true // Hybrid mode by default
+}
+
+impl Default for OmaSignConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeColors::default(),
+            live_only: default_live_only(),
+            use_gemini: default_use_gemini(),
+            waybar_border_color: None,
+        }
+    }
+}
+
+impl OmaSignConfig {
+    pub fn config_path() -> PathBuf {
+        let config_dir = dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("~/.config"))
+            .join("omasign");
+        config_dir.join("config.toml")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::config_path();
+        if path.exists() {
+            match fs::read_to_string(&path) {
+                Ok(content) => match toml::from_str(&content) {
+                    Ok(config) => {
+                        println!("✓ Loaded config from {:?}", path);
+                        return config;
+                    }
+                    Err(e) => {
+                        eprintln!("⚠ Failed to parse config: {}", e);
+                    }
+                },
+                Err(e) => {
+                    eprintln!("⚠ Failed to read config: {}", e);
+                }
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let path = Self::config_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let content = toml::to_string_pretty(self)?;
+        fs::write(&path, content)?;
+        println!("✓ Saved config to {:?}", path);
+        Ok(())
+    }
+
+    pub fn update_waybar_style(&self) -> Result<(), Box<dyn std::error::Error>> {
+        // Update the omasign-specific style if it exists
+        let omasign_style = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .map(|p| p.join("configs/waybar/style.css"));
+
+        let border_color = self
+            .waybar_border_color
+            .as_ref()
+            .unwrap_or(&self.theme.border);
+
+        // Generate waybar CSS snippet
+        let css = format!(
+            r#"#custom-omasign-captions {{
+  background-color: @background;
+  color: {};
+  border-radius: 16px;
+  padding: 0 10px;
+  margin: 5px 0;
+  margin-left: 8px;
+  border: solid 2px;
+  border-color: {};
+}}
+"#,
+            self.theme.title, border_color
+        );
+
+        // Update the omasign-specific style file
+        if let Some(path) = omasign_style {
+            if path.exists() {
+                fs::write(&path, &css)?;
+                println!("✓ Updated waybar style at {:?}", path);
+            }
+        }
+
+        Ok(())
+    }
+}
 
 // --- Message Structs ---
 #[derive(Deserialize, Debug, Clone)]
@@ -98,10 +291,10 @@ enum ServiceStatus {
 }
 
 impl ServiceStatus {
-    fn to_display(&self) -> (String, Color) {
+    fn to_display(&self, theme: &ThemeColors) -> (String, Color) {
         match self {
-            ServiceStatus::NotLoaded => ("○ Not Loaded".to_string(), Color::DarkGray),
-            ServiceStatus::Loading => ("◐ Loading...".to_string(), Color::Yellow),
+            ServiceStatus::NotLoaded => ("○ Not Loaded".to_string(), theme.inactive_fg()),
+            ServiceStatus::Loading => ("◐ Loading...".to_string(), ThemeColors::parse_hex("#DBB42C")),
             ServiceStatus::Ready => ("● Ready".to_string(), Color::Green),
             ServiceStatus::Error(msg) => (format!("✗ Error: {}", msg), Color::Red),
         }
@@ -109,44 +302,85 @@ impl ServiceStatus {
 }
 
 impl App {
-    fn new() -> App {
+    fn new(config: OmaSignConfig) -> App {
         App {
             logs: Vec::new(),
             tab_index: 0,
-            tabs: vec!["📊 Dashboard", "📝 Logs", "⚙️  Commands", "❓ Help"],
+            tabs: vec!["Dashboard", "Logs", "Commands", "Transcript", "Settings", "Help"],
             is_connected: false,
             is_capturing_audio: false,
             gemini_status: ServiceStatus::NotLoaded,
             whisper_status: ServiceStatus::NotLoaded,
             last_error: None,
             playback_queue_size: 0,
-            connection_attempts: 0,
             uptime: Duration::from_secs(0),
             start_time: Instant::now(),
             selected_command: 0,
             show_help: false,
             daemon_version: "Unknown".to_string(),
+            config,
+            transcript: Vec::new(),
+            transcript_scroll: 0,
+            transcript_search: String::new(),
+            current_media_title: None,
+            settings_selected: 0,
+            status_message: None,
+            status_message_time: None,
+            search_mode: false,
         }
     }
 
     fn add_log(&mut self, level: LogLevel, message: String) {
         let now = chrono::Local::now();
         let timestamp = now.format("%H:%M:%S").to_string();
-        
+
+        // Truncate message if too long to prevent overflow
+        let truncated_message = if message.len() > 100 {
+            format!("{}...", &message[..97])
+        } else {
+            message.clone()
+        };
+
         self.logs.insert(
             0,
             LogEntry {
                 timestamp,
                 level: level.clone(),
-                message: message.clone(),
+                message: truncated_message,
             },
         );
-        
+
         if level == LogLevel::Error {
             self.last_error = Some(message);
         }
-        
+
         self.logs.truncate(1000);
+    }
+
+    /// Set a temporary status message that auto-clears after 3 seconds
+    fn set_status(&mut self, message: String) {
+        self.status_message = Some(message);
+        self.status_message_time = Some(Instant::now());
+    }
+
+    /// Clear expired status messages (called in update loop)
+    fn clear_expired_status(&mut self) {
+        if let Some(time) = self.status_message_time {
+            if time.elapsed() > Duration::from_secs(3) {
+                self.status_message = None;
+                self.status_message_time = None;
+            }
+        }
+    }
+
+    fn add_transcript(&mut self, text: String) {
+        let now = chrono::Local::now();
+        let timestamp = now.format("%H:%M:%S").to_string();
+        self.transcript.push(TranscriptEntry { timestamp, text });
+        // Keep last 500 entries
+        if self.transcript.len() > 500 {
+            self.transcript.remove(0);
+        }
     }
 
     fn next_tab(&mut self) {
@@ -359,27 +593,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn ui(f: &mut Frame, app: &mut App) {
+    let theme = &app.config.theme;
+    
     let main_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(0)])
         .split(f.area());
 
     // Header with tabs
-    let tabs = Tabs::new(app.tabs.iter().map(|t| Line::from(*t)).collect::<Vec<_>>())
+    let tab_titles: Vec<Line> = app.tabs.iter().enumerate().map(|(i, t)| {
+        let icon = match i {
+            0 => "󰕮 ",  // Dashboard
+            1 => " ",  // Logs  
+            2 => " ",  // Commands
+            3 => " ",  // Transcript
+            4 => " ",  // Settings
+            5 => " ",  // Help
+            _ => "",
+        };
+        Line::from(format!("{}{}", icon, t))
+    }).collect();
+
+    let tabs = Tabs::new(tab_titles)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(Span::styled(
-                    " 🎯 OmaSign Control Hub ",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                    " OmaSign Control Hub ",
+                    Style::default().fg(theme.title()).add_modifier(Modifier::BOLD),
                 ))
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_style(Style::default().fg(theme.border())),
         )
         .select(app.tab_index)
         .highlight_style(
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
+                .fg(theme.selected_fg())
+                .bg(theme.selected_bg())
                 .add_modifier(Modifier::BOLD),
         );
     f.render_widget(tabs, main_layout[0]);
@@ -389,18 +638,23 @@ fn ui(f: &mut Frame, app: &mut App) {
         0 => render_dashboard(f, app, main_layout[1]),
         1 => render_logs_tab(f, app, main_layout[1]),
         2 => render_commands_tab(f, app, main_layout[1]),
-        3 => render_help_tab(f, app, main_layout[1]),
+        3 => render_transcript_tab(f, app, main_layout[1]),
+        4 => render_settings_tab(f, app, main_layout[1]),
+        5 => render_help_tab(f, app, main_layout[1]),
         _ => {}
     }
 }
 
 fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(7),  // Status overview
             Constraint::Length(6),  // Services
-            Constraint::Min(5),     // Quick stats
+            Constraint::Length(5),  // Mode info
+            Constraint::Min(4),     // Quick stats
         ])
         .split(area);
 
@@ -422,16 +676,16 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
     let status_text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  Connection: ", Style::default().fg(Color::Gray)),
+            Span::styled("  Connection: ", Style::default().fg(theme.inactive_fg())),
             Span::styled(conn_status.0, Style::default().fg(conn_status.1).add_modifier(Modifier::BOLD)),
         ]),
         Line::from(vec![
-            Span::styled("  Daemon:     ", Style::default().fg(Color::Gray)),
-            Span::styled(&app.daemon_version, Style::default().fg(Color::Yellow)),
+            Span::styled("  Daemon:     ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(&app.daemon_version, Style::default().fg(theme.hi_fg())),
         ]),
         Line::from(vec![
-            Span::styled("  Uptime:     ", Style::default().fg(Color::Gray)),
-            Span::styled(&uptime_str, Style::default().fg(Color::Cyan)),
+            Span::styled("  Uptime:     ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(&uptime_str, Style::default().fg(theme.title())),
         ]),
         Line::from(""),
     ];
@@ -441,23 +695,23 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" System Status ")
-                .border_style(Style::default().fg(Color::Green)),
+                .border_style(Style::default().fg(theme.border())),
         )
         .alignment(Alignment::Left);
     f.render_widget(status_block, chunks[0]);
 
     // Services Status
-    let (gemini_text, gemini_color) = app.gemini_status.to_display();
-    let (whisper_text, whisper_color) = app.whisper_status.to_display();
+    let (gemini_text, gemini_color) = app.gemini_status.to_display(theme);
+    let (whisper_text, whisper_color) = app.whisper_status.to_display(theme);
 
     let services_text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  Gemini AI:  ", Style::default().fg(Color::Gray)),
+            Span::styled("  Gemini AI:  ", Style::default().fg(theme.inactive_fg())),
             Span::styled(&gemini_text, Style::default().fg(gemini_color)),
         ]),
         Line::from(vec![
-            Span::styled("  Whisper STT:", Style::default().fg(Color::Gray)),
+            Span::styled("  Whisper STT:", Style::default().fg(theme.inactive_fg())),
             Span::styled(&whisper_text, Style::default().fg(whisper_color)),
         ]),
         Line::from(""),
@@ -468,28 +722,62 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" AI Services ")
-                .border_style(Style::default().fg(Color::Yellow)),
+                .border_style(Style::default().fg(theme.border())),
         );
     f.render_widget(services_block, chunks[1]);
 
+    // Mode info
+    let mode_str = if app.config.live_only { "Live Only" } else { "Hybrid (ytdlp enabled)" };
+    let ai_str = if app.config.use_gemini { "Whisper + Gemini" } else { "Whisper Only" };
+    
+    let mode_text = vec![
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("  Audio Mode: ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(mode_str, Style::default().fg(theme.hi_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  AI Mode:    ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(ai_str, Style::default().fg(theme.hi_fg())),
+        ]),
+    ];
+
+    let mode_block = Paragraph::new(mode_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Current Mode ")
+                .border_style(Style::default().fg(theme.border())),
+        );
+    f.render_widget(mode_block, chunks[2]);
+
     // Quick Stats
     let audio_status = if app.is_capturing_audio {
-        ("🎤 CAPTURING", Color::Green)
+        ("󰍬 CAPTURING", Color::Green)
     } else {
-        ("🎤 Ready", Color::Gray)
+        ("󰍭 Ready", theme.inactive_fg())
     };
+
+    let media_title = app.current_media_title.as_deref().unwrap_or("None");
 
     let stats_text = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("  Audio Capture:   ", Style::default().fg(Color::Gray)),
+            Span::styled("  Audio:      ", Style::default().fg(theme.inactive_fg())),
             Span::styled(audio_status.0, Style::default().fg(audio_status.1).add_modifier(Modifier::BOLD)),
         ]),
         Line::from(vec![
-            Span::styled("  Playback Queue:  ", Style::default().fg(Color::Gray)),
+            Span::styled("  Queue:      ", Style::default().fg(theme.inactive_fg())),
             Span::styled(
                 format!("{} chunks", app.playback_queue_size),
-                Style::default().fg(Color::Cyan),
+                Style::default().fg(theme.title()),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("  Media:      ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(
+                if media_title.len() > 30 { format!("{}...", &media_title[..30]) } else { media_title.to_string() },
+                Style::default().fg(theme.main_fg()),
             ),
         ]),
     ];
@@ -499,12 +787,14 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" Activity ")
-                .border_style(Style::default().fg(Color::Magenta)),
+                .border_style(Style::default().fg(theme.border())),
         );
-    f.render_widget(stats_block, chunks[2]);
+    f.render_widget(stats_block, chunks[3]);
 }
 
 fn render_logs_tab(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
     let log_items: Vec<ListItem> = app
         .logs
         .iter()
@@ -512,18 +802,18 @@ fn render_logs_tab(f: &mut Frame, app: &App, area: Rect) {
             let (icon, color) = match entry.level {
                 LogLevel::Success => ("✓", Color::Green),
                 LogLevel::Error => ("✗", Color::Red),
-                LogLevel::Warning => ("⚠", Color::Yellow),
-                LogLevel::Status => ("⏳", Color::Cyan),
-                LogLevel::Info => ("ℹ", Color::Blue),
+                LogLevel::Warning => ("⚠", ThemeColors::parse_hex("#DBB42C")),
+                LogLevel::Status => ("◐", theme.title()),
+                LogLevel::Info => ("ℹ", theme.hi_fg()),
             };
 
             let line = Line::from(vec![
                 Span::styled(
                     format!("[{}] ", entry.timestamp),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.inactive_fg()),
                 ),
                 Span::styled(format!("{} ", icon), Style::default().fg(color)),
-                Span::styled(&entry.message, Style::default().fg(Color::White)),
+                Span::styled(&entry.message, Style::default().fg(theme.main_fg())),
             ]);
 
             ListItem::new(line)
@@ -534,17 +824,19 @@ fn render_logs_tab(f: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .title(" Real-time Event Log ")
-            .border_style(Style::default().fg(Color::Cyan)),
+            .border_style(Style::default().fg(theme.border())),
     );
 
     f.render_widget(logs_list, area);
 }
 
 fn render_commands_tab(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
     let commands = vec![
-        ("Start Audio Capture", "Begin capturing system audio for translation", app.is_capturing_audio),
-        ("Stop Audio Capture", "Stop audio capture", !app.is_capturing_audio),
-        ("Launch Scripts Folder", "Open scripts directory in file manager", true),
+        ("Start Audio Capture", "Begin capturing system audio for translation", !app.is_capturing_audio),
+        ("Stop Audio Capture", "Stop audio capture", app.is_capturing_audio),
+        ("Open Scripts Folder", "Open scripts directory in file manager", true),
         ("Restart Services", "Restart all OmaSign services", true),
     ];
 
@@ -555,13 +847,13 @@ fn render_commands_tab(f: &mut Frame, app: &App, area: Rect) {
             let is_selected = i == app.selected_command;
             let style = if is_selected {
                 Style::default()
-                    .bg(Color::Cyan)
-                    .fg(Color::Black)
+                    .bg(theme.selected_bg())
+                    .fg(theme.selected_fg())
                     .add_modifier(Modifier::BOLD)
             } else if *enabled {
-                Style::default().fg(Color::White)
+                Style::default().fg(theme.main_fg())
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(theme.inactive_fg())
             };
 
             let indicator = if is_selected { "▶ " } else { "  " };
@@ -576,7 +868,7 @@ fn render_commands_tab(f: &mut Frame, app: &App, area: Rect) {
                 line,
                 Line::from(Span::styled(
                     format!("    {}", desc),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.inactive_fg()),
                 )),
                 Line::from(""),
             ])
@@ -588,37 +880,281 @@ fn render_commands_tab(f: &mut Frame, app: &App, area: Rect) {
             .borders(Borders::ALL)
             .title(" Command Center ")
             .title_alignment(Alignment::Left)
-            .border_style(Style::default().fg(Color::Green)),
+            .border_style(Style::default().fg(theme.border())),
     );
 
     f.render_widget(commands_list, area);
 }
 
-fn render_help_tab(f: &mut Frame, _app: &App, area: Rect) {
+fn render_transcript_tab(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Length(3), Constraint::Min(0)])
+        .split(area);
+
+    // Header with media title and entry count
+    let header_text = vec![
+        Line::from(vec![
+            Span::styled("  Media: ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(
+                app.current_media_title.as_deref().unwrap_or("None"),
+                Style::default().fg(theme.title()),
+            ),
+            Span::raw("  |  "),
+            Span::styled(
+                format!("{} entries", app.transcript.len()),
+                Style::default().fg(theme.hi_fg()),
+            ),
+            Span::raw("  |  / to search, Ctrl+C to clear"),
+        ]),
+    ];
+
+    let header = Paragraph::new(header_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Transcript ")
+                .border_style(Style::default().fg(theme.border())),
+        );
+    f.render_widget(header, chunks[0]);
+    
+    // Search bar
+    let search_style = if app.search_mode {
+        Style::default().fg(theme.hi_fg()).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.inactive_fg())
+    };
+    
+    let search_text = if app.search_mode {
+        vec![Line::from(vec![
+            Span::styled("  Search: ", Style::default().fg(theme.title())),
+            Span::styled(&app.transcript_search, search_style),
+            Span::styled("█", Style::default().fg(theme.hi_fg())), // Cursor
+            Span::styled("  (Enter to confirm, Esc to cancel)", Style::default().fg(theme.inactive_fg())),
+        ])]
+    } else if !app.transcript_search.is_empty() {
+        vec![Line::from(vec![
+            Span::styled("  Filter: ", Style::default().fg(theme.title())),
+            Span::styled(&app.transcript_search, Style::default().fg(theme.hi_fg())),
+            Span::styled(format!("  ({} matches)", app.get_filtered_transcript().len()), Style::default().fg(theme.inactive_fg())),
+        ])]
+    } else {
+        vec![Line::from(Span::styled(
+            "  Press / to search transcript",
+            Style::default().fg(theme.inactive_fg()),
+        ))]
+    };
+    
+    let search_bar = Paragraph::new(search_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(if app.search_mode { theme.border_active() } else { theme.border() })),
+        );
+    f.render_widget(search_bar, chunks[1]);
+
+    // Transcript content
+    let filtered = app.get_filtered_transcript();
+    let transcript_items: Vec<ListItem> = filtered
+        .iter()
+        .skip(app.transcript_scroll)
+        .map(|entry| {
+            // Truncate text to prevent overflow
+            let display_text = if entry.text.len() > 80 {
+                format!("{}...", &entry.text[..77])
+            } else {
+                entry.text.clone()
+            };
+            
+            let line = Line::from(vec![
+                Span::styled(
+                    format!("[{}] ", entry.timestamp),
+                    Style::default().fg(theme.inactive_fg()),
+                ),
+                Span::styled(display_text, Style::default().fg(theme.main_fg())),
+            ]);
+            ListItem::new(line)
+        })
+        .collect();
+
+    let transcript_list = List::new(transcript_items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(format!(" Entries ({}/{}) ", app.transcript_scroll + 1, filtered.len().max(1)))
+            .border_style(Style::default().fg(theme.border())),
+    );
+
+    f.render_widget(transcript_list, chunks[2]);
+}
+
+fn render_settings_tab(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
+    // Split area into settings list and status bar
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(3)])
+        .split(area);
+    
+    let settings = vec![
+        (
+            "Live Only Mode",
+            if app.config.live_only { "ON - Skip ytdlp, use live transcription" } else { "OFF - Use ytdlp for YouTube when available" },
+            app.config.live_only,
+        ),
+        (
+            "Gemini AI (Hybrid)",
+            if app.config.use_gemini { "ON - Use Whisper + Gemini for chunking" } else { "OFF - Whisper only mode" },
+            app.config.use_gemini,
+        ),
+        (
+            "Save & Apply Theme",
+            "Save current theme and update waybar",
+            true,
+        ),
+    ];
+
+    let settings_items: Vec<ListItem> = settings
+        .iter()
+        .enumerate()
+        .map(|(i, (name, desc, is_on))| {
+            let is_selected = i == app.settings_selected;
+            let style = if is_selected {
+                Style::default()
+                    .bg(theme.selected_bg())
+                    .fg(theme.selected_fg())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.main_fg())
+            };
+
+            let indicator = if is_selected { "▶ " } else { "  " };
+            let toggle = if i < 2 {
+                if *is_on { "[●]" } else { "[○]" }
+            } else {
+                "[→]"
+            };
+
+            let line = Line::from(vec![
+                Span::styled(indicator, style),
+                Span::styled(toggle, Style::default().fg(if *is_on { Color::Green } else { theme.inactive_fg() })),
+                Span::raw(" "),
+                Span::styled(*name, style),
+            ]);
+
+            ListItem::new(vec![
+                line,
+                Line::from(Span::styled(
+                    format!("      {}", desc),
+                    Style::default().fg(theme.inactive_fg()),
+                )),
+                Line::from(""),
+            ])
+        })
+        .collect();
+
+    let settings_list = List::new(settings_items).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .title(" Settings ")
+            .title_alignment(Alignment::Left)
+            .border_style(Style::default().fg(theme.border())),
+    );
+
+    f.render_widget(settings_list, chunks[0]);
+    
+    // Status bar for temporary messages
+    let status_text = if let Some(ref msg) = app.status_message {
+        vec![Line::from(vec![
+            Span::styled("  ✓ ", Style::default().fg(Color::Green)),
+            Span::styled(msg.as_str(), Style::default().fg(theme.hi_fg())),
+        ])]
+    } else {
+        vec![Line::from(Span::styled(
+            "  Press Enter to toggle / execute",
+            Style::default().fg(theme.inactive_fg()),
+        ))]
+    };
+    
+    let status_bar = Paragraph::new(status_text)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme.border())),
+        );
+    
+    f.render_widget(status_bar, chunks[1]);
+}
+
+fn render_help_tab(f: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.config.theme;
+    
     let help_text = vec![
         Line::from(""),
-        Line::from(Span::styled("  NAVIGATION", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD))),
-        Line::from("  ←/→, Tab       Navigate tabs"),
-        Line::from("  1-4            Jump to specific tab"),
-        Line::from("  ↑/↓, j/k       Navigate commands (Commands tab)"),
-        Line::from("  Enter, Space   Execute selected command"),
+        Line::from(Span::styled("  NAVIGATION", Style::default().fg(theme.title()).add_modifier(Modifier::BOLD))),
+        Line::from(vec![
+            Span::styled("  ←/→, Tab       ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Navigate tabs", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  1-6            ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Jump to specific tab", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  ↑/↓, j/k       ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Navigate items / scroll transcript", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  Enter, Space   ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Execute / Toggle selected item", Style::default().fg(theme.main_fg())),
+        ]),
         Line::from(""),
-        Line::from(Span::styled("  QUICK ACTIONS", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))),
-        Line::from("  Ctrl+A         Start audio capture"),
-        Line::from("  Ctrl+S         Stop audio capture"),
-        Line::from("  h              Toggle this help"),
-        Line::from("  q, Esc         Quit application"),
+        Line::from(Span::styled("  QUICK ACTIONS", Style::default().fg(theme.title()).add_modifier(Modifier::BOLD))),
+        Line::from(vec![
+            Span::styled("  Ctrl+A         ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Start audio capture", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  Ctrl+S         ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Stop audio capture", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  Ctrl+C         ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Clear transcript (in transcript tab)", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  q, Esc         ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Quit application", Style::default().fg(theme.main_fg())),
+        ]),
         Line::from(""),
-        Line::from(Span::styled("  SYSTEM KEYBINDS", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD))),
-        Line::from("  Super+;        Toggle Signer UI"),
-        Line::from("  Super+Alt+A    Translate System Audio"),
-        Line::from("  Super+Alt+T    Translate Selected Text"),
-        Line::from("  Super+Alt+V    Visual Command Mode"),
+        Line::from(Span::styled("  SYSTEM KEYBINDS", Style::default().fg(theme.title()).add_modifier(Modifier::BOLD))),
+        Line::from(vec![
+            Span::styled("  Super+;        ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Toggle Signer UI", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  Super+Alt+A    ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Translate System Audio", Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(vec![
+            Span::styled("  Super+Alt+T    ", Style::default().fg(theme.hi_fg())),
+            Span::styled("Translate Selected Text", Style::default().fg(theme.main_fg())),
+        ]),
         Line::from(""),
-        Line::from(Span::styled("  ABOUT", Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD))),
-        Line::from("  OmaSign Control Hub v1.0.0"),
-        Line::from("  Real-time sign language translation system"),
-        Line::from("  Built for Omarchy (Arch + Hyprland)"),
+        Line::from(Span::styled("  CONFIG FILE", Style::default().fg(theme.title()).add_modifier(Modifier::BOLD))),
+        Line::from(vec![
+            Span::styled("  ", Style::default().fg(theme.inactive_fg())),
+            Span::styled(OmaSignConfig::config_path().to_string_lossy().to_string(), Style::default().fg(theme.main_fg())),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled("  ABOUT", Style::default().fg(theme.title()).add_modifier(Modifier::BOLD))),
+        Line::from(vec![
+            Span::styled("  OmaSign Control Hub v1.1.0 - ", Style::default().fg(theme.main_fg())),
+            Span::styled("Multi-Modal Accessibility Hub", Style::default().fg(theme.hi_fg())),
+        ]),
+        Line::from(Span::styled("  Real-time sign language translation system", Style::default().fg(theme.inactive_fg()))),
         Line::from(""),
     ];
 
@@ -627,7 +1163,7 @@ fn render_help_tab(f: &mut Frame, _app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" Help & Keybindings ")
-                .border_style(Style::default().fg(Color::Magenta)),
+                .border_style(Style::default().fg(theme.border())),
         )
         .wrap(Wrap { trim: true });
 
