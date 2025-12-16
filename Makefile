@@ -26,7 +26,7 @@ NC := \033[0m # No Color
 # -- Phony Targets --
 .PHONY: all setup check-tools check-uv venv install-pywhispercpp \
         inject-configs build-rust run run-daemon run-control run-renderer \
-        start-servers start-ui test clean clean-cache clean-all help run-frontend \
+        start-servers start-ui test test-scripts clean clean-cache clean-all help run-frontend \
 				install-desktop uninstall-desktop
 
 # -- Default Targets --
@@ -49,6 +49,8 @@ help:
 	@printf "\n"
 	@printf "$(YELLOW)Development:$(NC)\n"
 	@printf "  make test          - Run Python unit tests\n"
+	@printf "  make test-scripts  - Run shell script tests\n"
+	@printf "  make test-all      - Run all tests\n"
 	@printf "  make clean         - Remove build artifacts\n"
 	@printf "  make clean-all     - Remove everything (including venv)\n"
 
@@ -334,6 +336,13 @@ test: venv
 		printf "$(RED)✗ pytest not found. Run: uv add --dev pytest pytest-asyncio$(NC)\n"; \
 		exit 1; \
 	fi
+
+test-scripts:
+	@printf "$(YELLOW)--- Running Script Tests ---$(NC)\n"
+	@bash $(PROJECT_DIR)/tests/test_scripts.sh
+
+test-all: test-scripts test
+	@printf "$(GREEN)✓ All tests completed$(NC)\n"
 
 # -- Cleanup --
 clean:
