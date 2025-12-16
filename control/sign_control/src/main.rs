@@ -9,7 +9,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph, Tabs, Wrap},
+    widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Tabs, Wrap},
     Frame, Terminal,
 };
 use serde::{Deserialize, Serialize};
@@ -821,10 +821,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn ui(f: &mut Frame, app: &mut App) {
     let theme = &app.config.theme;
     
-    let main_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(0)])
-        .split(f.area());
+    // Check if we need a status bar (temporary messages)
+    let has_status = app.status_message.is_some();
+    
+    let main_layout = if has_status {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(0), Constraint::Length(3)])
+            .split(f.area())
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(0)])
+            .split(f.area())
+    };
 
     // Header with tabs
     let tab_titles: Vec<Line> = app.tabs.iter().enumerate().map(|(i, t)| {
@@ -859,6 +869,9 @@ fn ui(f: &mut Frame, app: &mut App) {
         );
     f.render_widget(tabs, main_layout[0]);
 
+    // Clear the content area before rendering to prevent artifacts
+    f.render_widget(Clear, main_layout[1]);
+
     // Content area
     match app.tab_index {
         0 => render_dashboard(f, app, main_layout[1]),
@@ -868,6 +881,26 @@ fn ui(f: &mut Frame, app: &mut App) {
         4 => render_settings_tab(f, app, main_layout[1]),
         5 => render_help_tab(f, app, main_layout[1]),
         _ => {}
+    }
+    
+    // Global status bar (if there's a message)
+    if has_status {
+        let status_text = vec![Line::from(vec![
+            Span::styled("  ✓ ", Style::default().fg(Color::Green)),
+            Span::styled(
+                app.status_message.as_ref().unwrap().as_str(), 
+                Style::default().fg(theme.hi_fg())
+            ),
+        ])];
+        
+        let status_bar = Paragraph::new(status_text)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(theme.border())),
+            );
+        
+        f.render_widget(status_bar, main_layout[2]);
     }
 }
 
@@ -954,7 +987,7 @@ fn render_dashboard(f: &mut Frame, app: &App, area: Rect) {
 
     // Mode info
     let mode_str = if app.config.live_only { "Live Only" } else { "Hybrid (ytdlp enabled)" };
-    let ai_str = if app.config.use_gemini { "Whisper + Gemini" } else { "Whisper Only" };
+    let ai_str = if app.config.use_gemini { "Gemini STT (fast)" } else { "Whisper STT (local)" };
     
     let mode_text = vec![
         Line::from(""),
@@ -1218,12 +1251,6 @@ fn render_transcript_tab(f: &mut Frame, app: &App, area: Rect) {
 fn render_settings_tab(f: &mut Frame, app: &App, area: Rect) {
     let theme = &app.config.theme;
     
-    // Split area into settings list and status bar
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(3)])
-        .split(area);
-    
     let settings = vec![
         (
             "Live Only Mode",
@@ -1231,8 +1258,8 @@ fn render_settings_tab(f: &mut Frame, app: &App, area: Rect) {
             app.config.live_only,
         ),
         (
-            "Gemini AI (Hybrid)",
-            if app.config.use_gemini { "ON - Use Whisper + Gemini for chunking" } else { "OFF - Whisper only mode" },
+            "Gemini STT (for slow CPUs)",
+            if app.config.use_gemini { "ON - Use Gemini for transcription (cloud)" } else { "OFF - Use Whisper for transcription (local)" },
             app.config.use_gemini,
         ),
         (
@@ -1284,34 +1311,12 @@ fn render_settings_tab(f: &mut Frame, app: &App, area: Rect) {
     let settings_list = List::new(settings_items).block(
         Block::default()
             .borders(Borders::ALL)
-            .title(" Settings ")
+            .title(" Settings (Enter to toggle) ")
             .title_alignment(Alignment::Left)
             .border_style(Style::default().fg(theme.border())),
     );
 
-    f.render_widget(settings_list, chunks[0]);
-    
-    // Status bar for temporary messages
-    let status_text = if let Some(ref msg) = app.status_message {
-        vec![Line::from(vec![
-            Span::styled("  ✓ ", Style::default().fg(Color::Green)),
-            Span::styled(msg.as_str(), Style::default().fg(theme.hi_fg())),
-        ])]
-    } else {
-        vec![Line::from(Span::styled(
-            "  Press Enter to toggle / execute",
-            Style::default().fg(theme.inactive_fg()),
-        ))]
-    };
-    
-    let status_bar = Paragraph::new(status_text)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(theme.border())),
-        );
-    
-    f.render_widget(status_bar, chunks[1]);
+    f.render_widget(settings_list, area);
 }
 
 fn render_help_tab(f: &mut Frame, app: &App, area: Rect) {

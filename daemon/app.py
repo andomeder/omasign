@@ -154,6 +154,8 @@ async def handler(websocket):
                         await send_consolidated_transcript()
                     elif command_type == "ClearTranscript":
                         await clear_transcript()
+                    elif command_type == "SUMMARIZE_CHUNKS":
+                        await handle_summarize_chunks(data.get("chunks", []))
                     else:
                         print(f"ℹ︎ Received unknown JSON command type: {command_type}")
 
@@ -309,6 +311,43 @@ async def clear_transcript():
     )
 
 
+async def handle_summarize_chunks(chunks: list):
+    """Handle request from renderer to summarize compressed chunks."""
+    if not chunks:
+        return
+
+    print(f"📝 Summarizing {len(chunks)} compressed chunks...")
+
+    # Combine all chunk texts
+    combined_text = " ".join(chunk.get("text", "") for chunk in chunks)
+
+    # Use Gemini to summarize if available
+    if gemini_handler.client is not None:
+        try:
+            summarized_chunks = await gemini_handler.process_text_into_chunks(combined_text)
+
+            # Preserve original timestamps but use summarized text
+            if summarized_chunks and len(summarized_chunks) <= len(chunks):
+                for i, summary in enumerate(summarized_chunks):
+                    if i < len(chunks):
+                        summary["timestamp"] = chunks[i].get("timestamp", i * 4)
+
+                await broadcast({"type": "PLAYBACK_REPLACE_PENDING", "chunks": summarized_chunks})
+                print(f"✓ Summarized {len(chunks)} chunks into {len(summarized_chunks)}")
+                return
+        except Exception as e:
+            print(f"⚠ Summarization failed: {e}")
+
+    # Fallback: just use simple chunking
+    simple_chunks = gemini_handler.simple_chunk_text(combined_text)
+    for i, chunk in enumerate(simple_chunks):
+        if i < len(chunks):
+            chunk["timestamp"] = chunks[i].get("timestamp", i * 4)
+
+    await broadcast({"type": "PLAYBACK_REPLACE_PENDING", "chunks": simple_chunks})
+    print(f"✓ Simple chunked {len(chunks)} into {len(simple_chunks)}")
+
+
 async def start_audio_capture():
     global \
         AUDIO_CAPTURE_PROCESS, \
@@ -426,10 +465,10 @@ async def handle_audio_chunk(chunk: bytes):
 
                     loop = asyncio.get_event_loop()
 
-                    # Try Gemini first if enabled, then fall back to Whisper
-                    if CONFIG["use_gemini"]:
+                    # Try Gemini first if in hybrid mode and available
+                    if CONFIG["use_gemini"] and gemini_handler.client is not None:
                         try:
-                            print("🔍 Attempting Gemini STT...")
+                            print("🔍 Attempting Gemini STT for full file...")
                             (
                                 full_text,
                                 timestamps,
@@ -448,7 +487,7 @@ async def handle_audio_chunk(chunk: bytes):
                         except Exception as e:
                             print(f"⚠ Gemini STT failed ({e}), falling back to Whisper...")
 
-                    # Fallback to Whisper
+                    # Fallback to Whisper for full file transcription
                     model = await get_whisper_model()
                     if model:
                         try:
@@ -476,24 +515,50 @@ async def handle_audio_chunk(chunk: bytes):
         AUDIO_BUFFER.clear()
 
         loop = asyncio.get_event_loop()
+        transcribed_text = None
 
-        # Use Whisper for streaming (more reliable for live)
-        model = await get_whisper_model()
-        if model:
-            try:
-                transcribed_text = await loop.run_in_executor(
-                    None,
-                    whisper_handler.transcribe_audio_chunk,
-                    model,
-                    chunk_to_transcribe,
+        # In hybrid mode: prefer Gemini for streaming if available (better for slow CPUs)
+        if CONFIG["use_gemini"]:
+            if gemini_handler.client is not None:
+                try:
+                    await broadcast({"type": "STATUS", "message": "🧠 Transcribing with Gemini..."})
+                    transcribed_text = await gemini_stt_handler.transcribe_chunk_stream(
+                        chunk_to_transcribe
+                    )
+                    if transcribed_text:
+                        print(f"🧠 Gemini Transcribed Segment: '{transcribed_text}'")
+                except Exception as e:
+                    print(f"⚠ Gemini streaming STT failed: {e}")
+                    transcribed_text = None
+            else:
+                # Gemini not ready yet, notify user
+                await broadcast(
+                    {
+                        "type": "STATUS",
+                        "message": "⏳ Waiting for Gemini... (using Whisper fallback)",
+                    }
                 )
 
-                if transcribed_text:
-                    print(f"🎤 Whisper Transcribed Segment: '{transcribed_text}'")
-                    await process_and_broadcast_text(transcribed_text)
+        # Fallback to Whisper (or use it exclusively if not in hybrid mode)
+        if transcribed_text is None:
+            await broadcast({"type": "STATUS", "message": "🎤 Transcribing with Whisper..."})
+            model = await get_whisper_model()
+            if model:
+                try:
+                    transcribed_text = await loop.run_in_executor(
+                        None,
+                        whisper_handler.transcribe_audio_chunk,
+                        model,
+                        chunk_to_transcribe,
+                    )
+                    if transcribed_text:
+                        print(f"🎤 Whisper Transcribed Segment: '{transcribed_text}'")
+                except Exception as e:
+                    print(f"✗ Error during Whisper transcription: {e}")
 
-            except Exception as e:
-                print(f"✗ Error during audio transcription: {e}")
+        # Broadcast the transcribed text
+        if transcribed_text:
+            await process_and_broadcast_text(transcribed_text)
 
 
 async def handle_text_command(message: str):
