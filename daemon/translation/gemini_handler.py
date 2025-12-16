@@ -74,9 +74,7 @@ def simple_chunk_text(text: str) -> list[dict]:
     chunks = []
     current_chunk_text = []
     char_count = 0
-    timestamp_counter = (
-        0  # simple counter for ordering TODO: make this configurable and better
-    )
+    timestamp_counter = 0  # simple counter for ordering TODO: make this configurable and better
 
     for sentence in sentences:
         sentence = sentence.strip()
@@ -101,9 +99,7 @@ def simple_chunk_text(text: str) -> list[dict]:
 
     # Add any remaining sentences as the last chunk
     if current_chunk_text:
-        chunks.append(
-            {"timestamp": timestamp_counter, "text": " ".join(current_chunk_text) + "."}
-        )
+        chunks.append({"timestamp": timestamp_counter, "text": " ".join(current_chunk_text) + "."})
 
     return chunks
 
@@ -116,7 +112,7 @@ async def process_text_into_chunks(text: str) -> list[dict]:
 
     Always returns chunks - will use simple fallback if Gemini isn't ready yet.
     """
-    if model is None:
+    if model is None or client is None:
         if _init_task and not _init_task.done():
             print("🔄 Gemini still initializing, using simple chunking for now...")
         else:
@@ -144,6 +140,10 @@ async def process_text_into_chunks(text: str) -> list[dict]:
             model="gemini-2.5-flash-lite",
             contents=prompt,
         )
+
+        if response.text is None:
+            print("⚠ Gemini returned empty response, using simple chunking")
+            return simple_chunk_text(text)
 
         response_text = response.text.strip().replace("```json", "").replace("```", "")
         parsed_json = json.loads(response_text)
