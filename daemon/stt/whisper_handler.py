@@ -1,6 +1,18 @@
 import os
+import ctypes
 from pathlib import Path
 from typing import Callable, Optional
+
+# --- OpenBLAS Fix for Arch/Linux ---
+# Forcefully load OpenBLAS into global namespace before importing pywhispercpp
+# This fixes "undefined symbol: cblas_sgemm" on systems where the wheel expects
+# global BLAS symbols (like Arch Linux).
+if os.path.exists("/usr/lib/libopenblas.so"):
+    try:
+        ctypes.CDLL("/usr/lib/libopenblas.so", mode=ctypes.RTLD_GLOBAL)
+    except Exception as e:
+        print(f"⚠ [Whisper] Failed to preload OpenBLAS: {e}")
+# -----------------------------------
 
 import numpy as np
 from pywhispercpp.model import Model
@@ -50,15 +62,11 @@ class WhisperHandler:
             print(f"✗ [Whisper] FATAL ERROR loading model: {e}")
             print(f"✗ [Whisper] Model path attempted: {model_file}")
             print(f"✗ [Whisper] Try manually downloading from:")
-            print(
-                f"   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin"
-            )
+            print(f"   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin")
             print(f"   to: {model_file}")
             raise
 
-    def transcribe_file(
-        self, audio_file: Path, callback: Optional[Callable] = None
-    ) -> str:
+    def transcribe_file(self, audio_file: Path, callback: Optional[Callable] = None) -> str:
         """
         Transcribe a complete audio file.
         If callback is provided, it will be called for each segment.
@@ -87,9 +95,7 @@ class WhisperHandler:
         try:
             # Convert raw bytes to numpy array
             # Assuming 16-bit PCM mono at 16kHz (matching ffmpeg output)
-            audio_np = (
-                np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
-            )
+            audio_np = np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
 
             # Only transcribe if we have enough audio (at least 1 second)
             min_samples = 16000  # 1 second at 16kHz
