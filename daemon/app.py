@@ -1,6 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import websockets
@@ -30,6 +31,42 @@ is_paused = False
 paused_at_time = 0
 current_session_chunks = []  # Accumulate chunks for current session
 last_chunk_timestamp = 0  # Track the last timestamp we assigned
+current_player_name: Optional[str] = None  # Track active MPRIS player
+
+# Configuration state (synced with control hub)
+CONFIG = {
+    "live_only": True,  # Default to live-only mode
+    "use_gemini": True,  # Default to hybrid (Whisper + Gemini)
+}
+
+# Transcript accumulator for Gemini consolidation
+TRANSCRIPT_BUFFER = []
+TRANSCRIPT_BUFFER_LOCK = asyncio.Lock()
+CURRENT_MEDIA_TITLE: Optional[str] = None
+
+
+# -- Config File Handling --
+def load_config():
+    """Load config from ~/.config/omasign/config.toml if it exists."""
+    global CONFIG
+    config_path = Path.home() / ".config" / "omasign" / "config.toml"
+
+    if config_path.exists():
+        try:
+            import tomllib
+
+            with open(config_path, "rb") as f:
+                data = tomllib.load(f)
+                CONFIG["live_only"] = data.get("live_only", True)
+                CONFIG["use_gemini"] = data.get("use_gemini", True)
+                print(
+                    f"✓ Loaded config: live_only={CONFIG['live_only']}, use_gemini={CONFIG['use_gemini']}"
+                )
+        except Exception as e:
+            print(f"⚠ Could not load config: {e}")
+
+    # Apply config to audio downloader
+    AUDIO_DOWNLOADER.set_live_only(CONFIG["live_only"])
 
 
 # -- Websocket Handlers --
@@ -69,6 +106,16 @@ async def handler(websocket):
 
         if request_path == "/":
             await websocket.send(json.dumps({"type": "INFO", "message": "OmaSign Hub Connected."}))
+            # Send current config state
+            await websocket.send(
+                json.dumps(
+                    {
+                        "type": "CONFIG_SYNC",
+                        "live_only": CONFIG["live_only"],
+                        "use_gemini": CONFIG["use_gemini"],
+                    }
+                )
+            )
 
         # Listen for incoming messages
         async for message in websocket:
@@ -93,6 +140,20 @@ async def handler(websocket):
                         await handle_playback_resume()
                     elif command_type == "PLAYBACK_SEEK":
                         await handle_playback_seek(data.get("time", 0))
+                    elif command_type == "SetLiveOnly":
+                        await handle_set_live_only(data.get("enabled", True))
+                    elif command_type == "SetUseGemini":
+                        await handle_set_use_gemini(data.get("enabled", True))
+                    elif command_type == "CONFIG_UPDATE":
+                        # Handle config update from control hub
+                        if "live_only" in data:
+                            await handle_set_live_only(data["live_only"])
+                        if "use_gemini" in data:
+                            await handle_set_use_gemini(data["use_gemini"])
+                    elif command_type == "RequestTranscript":
+                        await send_consolidated_transcript()
+                    elif command_type == "ClearTranscript":
+                        await clear_transcript()
                     else:
                         print(f"ℹ︎ Received unknown JSON command type: {command_type}")
 
@@ -115,6 +176,137 @@ async def handler(websocket):
         traceback.print_exc()
     finally:
         await unregister(websocket)
+
+
+async def handle_set_live_only(enabled: bool):
+    """Handle live-only mode toggle."""
+    global CONFIG
+    CONFIG["live_only"] = enabled
+    AUDIO_DOWNLOADER.set_live_only(enabled)
+    await broadcast(
+        {
+            "type": "CONFIG_SYNC",
+            "live_only": enabled,
+        }
+    )
+    await broadcast(
+        {
+            "type": "INFO",
+            "message": f"📡 Live-only mode: {'ON' if enabled else 'OFF'}",
+        }
+    )
+
+
+async def handle_set_use_gemini(enabled: bool):
+    """Handle Gemini toggle."""
+    global CONFIG
+    CONFIG["use_gemini"] = enabled
+    await broadcast(
+        {
+            "type": "CONFIG_SYNC",
+            "use_gemini": enabled,
+        }
+    )
+    await broadcast(
+        {
+            "type": "INFO",
+            "message": f"🧠 Gemini AI: {'ON (Hybrid mode)' if enabled else 'OFF (Whisper only)'}",
+        }
+    )
+
+
+async def send_consolidated_transcript():
+    """Send the consolidated transcript to clients."""
+    async with TRANSCRIPT_BUFFER_LOCK:
+        if not TRANSCRIPT_BUFFER:
+            await broadcast(
+                {
+                    "type": "TRANSCRIPT_UPDATE",
+                    "transcript": "",
+                    "title": CURRENT_MEDIA_TITLE,
+                }
+            )
+            return
+
+        # Consolidate using Gemini if available
+        full_text = " ".join(TRANSCRIPT_BUFFER)
+
+        if CONFIG["use_gemini"] and gemini_handler.model is not None:
+            try:
+                # Use Gemini to clean up and consolidate the transcript
+                consolidated = await consolidate_transcript_with_gemini(full_text)
+                await broadcast(
+                    {
+                        "type": "TRANSCRIPT_UPDATE",
+                        "transcript": consolidated,
+                        "title": CURRENT_MEDIA_TITLE,
+                    }
+                )
+            except Exception as e:
+                print(f"⚠ Gemini consolidation failed: {e}")
+                await broadcast(
+                    {
+                        "type": "TRANSCRIPT_UPDATE",
+                        "transcript": full_text,
+                        "title": CURRENT_MEDIA_TITLE,
+                    }
+                )
+        else:
+            await broadcast(
+                {
+                    "type": "TRANSCRIPT_UPDATE",
+                    "transcript": full_text,
+                    "title": CURRENT_MEDIA_TITLE,
+                }
+            )
+
+
+async def consolidate_transcript_with_gemini(text: str) -> str:
+    """Use Gemini to clean up and consolidate transcript chunks."""
+    if gemini_handler.model is None or gemini_handler.client is None:
+        return text
+
+    prompt = f"""Clean up and consolidate this transcript. 
+Fix any obvious transcription errors, remove filler words, and make it readable.
+Keep the meaning intact. If there's context about what this is (like a podcast name), 
+use that to correct any misheard words.
+
+Transcript:
+{text}
+
+Cleaned transcript:"""
+
+    try:
+        loop = asyncio.get_event_loop()
+        client = gemini_handler.client  # Capture for closure
+
+        def _sync_consolidate():
+            response = client.models.generate_content(
+                model="gemini-2.5-flash-lite",
+                contents=prompt,
+            )
+            if response.text is None:
+                return text
+            return response.text.strip()
+
+        return await loop.run_in_executor(None, _sync_consolidate)
+    except Exception as e:
+        print(f"⚠ Consolidation error: {e}")
+        return text
+
+
+async def clear_transcript():
+    """Clear the transcript buffer."""
+    global TRANSCRIPT_BUFFER, CURRENT_MEDIA_TITLE
+    async with TRANSCRIPT_BUFFER_LOCK:
+        TRANSCRIPT_BUFFER = []
+        CURRENT_MEDIA_TITLE = None
+    await broadcast(
+        {
+            "type": "INFO",
+            "message": "📝 Transcript cleared",
+        }
+    )
 
 
 async def start_audio_capture():
@@ -194,7 +386,7 @@ async def get_whisper_model():
 
 async def handle_audio_chunk(chunk: bytes):
     """Processes a raw audio chunk from ffmpeg."""
-    global AUDIO_BUFFER
+    global AUDIO_BUFFER, CURRENT_MEDIA_TITLE, current_player_name
 
     # On first chunk, try to detect the source
     if len(AUDIO_BUFFER) == 0:
@@ -202,65 +394,79 @@ async def handle_audio_chunk(chunk: bytes):
 
         if source_info:
             print(f"🔍 Detected audio source: {source_info}")
+            source_type = source_info.get("type", "unknown")
+            media_name = source_info.get("media_name", "")
+
+            # Track the player for MPRIS position queries
+            current_player_name = source_info.get("app_name")
+
+            # Update current media title for transcript context
+            if media_name:
+                CURRENT_MEDIA_TITLE = media_name
+
             await broadcast(
                 {
                     "type": "INFO",
-                    "message": f"🔍 Detected: {source_info.get('type', 'unknown')}",
+                    "message": f"🔍 Detected: {source_type}"
+                    + (f" - {media_name[:50]}" if media_name else ""),
                 }
             )
 
-            # Try to download full audio if possible
-            audio_file = await AUDIO_DOWNLOADER.download_audio(source_info)
+            # Only try to download if not in live-only mode
+            if not CONFIG["live_only"]:
+                audio_file = await AUDIO_DOWNLOADER.download_audio(source_info)
 
-            if audio_file:
-                await broadcast(
-                    {
-                        "type": "INFO",
-                        "message": "📥 Downloaded full audio, transcribing...",
-                    }
-                )
-
-                loop = asyncio.get_event_loop()
-
-                # Try Gemini first, then fall back to Whisper
-                try:
-                    print("🔍 Attempting Gemini STT...")
-                    full_text, timestamps = await gemini_stt_handler.transcribe_with_timestamps(
-                        audio_file
+                if audio_file:
+                    await broadcast(
+                        {
+                            "type": "INFO",
+                            "message": "📥 Downloaded full audio, transcribing...",
+                        }
                     )
 
-                    if full_text and timestamps:
-                        print(
-                            f"✓ Gemini transcription complete: {len(full_text)} chars, {len(timestamps)} segments"
-                        )
-                        await process_and_broadcast_with_timestamps(full_text, timestamps)
-                        AUDIO_BUFFER.clear()
-                        return
-                    else:
-                        print("⚠ Gemini returned empty result, falling back to Whisper")
+                    loop = asyncio.get_event_loop()
 
-                except Exception as e:
-                    print(f"⚠ Gemini STT failed ({e}), falling back to Whisper...")
+                    # Try Gemini first if enabled, then fall back to Whisper
+                    if CONFIG["use_gemini"]:
+                        try:
+                            print("🔍 Attempting Gemini STT...")
+                            (
+                                full_text,
+                                timestamps,
+                            ) = await gemini_stt_handler.transcribe_with_timestamps(audio_file)
 
-                # Fallback to Whisper
-                model = await get_whisper_model()
-                if model:
-                    try:
-                        full_text = await loop.run_in_executor(
-                            None,
-                            whisper_handler.transcribe_file,
-                            audio_file,
-                            None,
-                        )
+                            if full_text and timestamps:
+                                print(
+                                    f"✓ Gemini transcription complete: {len(full_text)} chars, {len(timestamps)} segments"
+                                )
+                                await process_and_broadcast_with_timestamps(full_text, timestamps)
+                                AUDIO_BUFFER.clear()
+                                return
+                            else:
+                                print("⚠ Gemini returned empty result, falling back to Whisper")
 
-                        if full_text:
-                            print(f"✓ Whisper transcription complete: {len(full_text)} chars")
-                            await process_and_broadcast_text(full_text)
-                            AUDIO_BUFFER.clear()
-                            return
+                        except Exception as e:
+                            print(f"⚠ Gemini STT failed ({e}), falling back to Whisper...")
 
-                    except Exception as e:
-                        print(f"✗ Error transcribing full file: {e}")
+                    # Fallback to Whisper
+                    model = await get_whisper_model()
+                    if model:
+                        try:
+                            full_text = await loop.run_in_executor(
+                                None,
+                                whisper_handler.transcribe_file,
+                                audio_file,
+                                None,
+                            )
+
+                            if full_text:
+                                print(f"✓ Whisper transcription complete: {len(full_text)} chars")
+                                await process_and_broadcast_text(full_text)
+                                AUDIO_BUFFER.clear()
+                                return
+
+                        except Exception as e:
+                            print(f"✗ Error transcribing full file: {e}")
 
     # Streaming mode: buffer chunks and transcribe periodically
     AUDIO_BUFFER.extend(chunk)
@@ -269,19 +475,9 @@ async def handle_audio_chunk(chunk: bytes):
         chunk_to_transcribe = bytes(AUDIO_BUFFER)
         AUDIO_BUFFER.clear()
 
-        # Try Gemini for streaming, fall back to Whisper
         loop = asyncio.get_event_loop()
 
-        try:
-            transcribed_text = await gemini_stt_handler.transcribe_chunk_stream(chunk_to_transcribe)
-            if transcribed_text:
-                print(f"🎤 Gemini Transcribed Segment: '{transcribed_text}'")
-                await process_and_broadcast_text(transcribed_text)
-                return
-        except Exception as e:
-            print(f"⚠ Gemini streaming failed, using Whisper: {e}")
-
-        # Fallback to Whisper for streaming
+        # Use Whisper for streaming (more reliable for live)
         model = await get_whisper_model()
         if model:
             try:
@@ -383,6 +579,11 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
             }
         )
 
+        # Add to transcript buffer
+        async with TRANSCRIPT_BUFFER_LOCK:
+            for chunk in chunks:
+                TRANSCRIPT_BUFFER.append(chunk["text"])
+
         print(f"🚀 Sent timestamped playback queue with {len(chunks)} chunks.")
 
     except Exception as e:
@@ -392,29 +593,30 @@ async def process_and_broadcast_with_timestamps(text: str, timestamps: list):
 
 async def process_and_broadcast_text(text: str):
     """Orchestrates the text-to-sign pipeline and broadcasts results."""
-    # Export text for Waybar
-    try:
-        with open("/tmp/omasign_caption.txt", "w") as f:
-            f.write(text[:80] + "..." if len(text) > 80 else text)
-    except Exception as e:
-        print(f"⚠ Failed to write caption file: {e}")
-    """Orchestrates the text-to-sign pipeline and broadcasts results."""
-    # Export text for Waybar
-    try:
-        with open("/tmp/omasign_caption.txt", "w") as f:
-            f.write(text[:80] + "..." if len(text) > 80 else text)
-    except Exception as e:
-        print(f"⚠ Failed to write caption file: {e}")
-    """Orchestrates the text-to-sign pipeline and broadcasts results."""
     global \
         current_playback_start_time, \
         is_paused, \
         paused_at_time, \
         current_session_chunks, \
-        last_chunk_timestamp
+        last_chunk_timestamp, \
+        current_player_name
+
+    # Export text for Waybar
+    try:
+        with open("/tmp/omasign_caption.txt", "w") as f:
+            f.write(text[:80] + "..." if len(text) > 80 else text)
+    except Exception as e:
+        print(f"⚠ Failed to write caption file: {e}")
 
     try:
-        chunks = await gemini_handler.process_text_into_chunks(text)
+        # Use Gemini for chunking if enabled, otherwise use simple chunking
+        if CONFIG["use_gemini"]:
+            chunks = await gemini_handler.process_text_into_chunks(text)
+        else:
+            chunks = gemini_handler.simple_chunk_text(text)
+
+        # Try to get current media position from MPRIS
+        media_position = AUDIO_DETECTOR.get_playback_position(current_player_name)
 
         # If this is the first chunk, initialize timing
         if current_playback_start_time is None:
@@ -422,7 +624,14 @@ async def process_and_broadcast_text(text: str):
             is_paused = False
             paused_at_time = 0
 
-            # First chunk always starts at 0
+            # Use MPRIS position if available, otherwise start at 0
+            if media_position is not None:
+                last_chunk_timestamp = media_position
+                print(f"📍 Using MPRIS position: {media_position:.1f}s")
+            else:
+                last_chunk_timestamp = 0
+
+            # First chunk uses current position
             for chunk in chunks:
                 chunk["timestamp"] = last_chunk_timestamp
                 last_chunk_timestamp += 4
@@ -435,10 +644,18 @@ async def process_and_broadcast_text(text: str):
                     "start_time": current_playback_start_time,
                 }
             )
-            print(f"🚀 Started playback queue with {len(chunks)} chunks.")
+            print(
+                f"🚀 Started playback queue with {len(chunks)} chunks at t={current_session_chunks[0]['timestamp']:.1f}s"
+            )
         else:
-            # Just append sequentially - don't skip ahead
-            # The frontend will handle playback timing
+            # For subsequent chunks, try to use MPRIS position for better sync
+            if media_position is not None:
+                # Only update if MPRIS position is ahead of our last timestamp
+                # This prevents going backwards
+                if media_position > last_chunk_timestamp - 4:
+                    last_chunk_timestamp = media_position
+                    print(f"📍 Synced to MPRIS position: {media_position:.1f}s")
+
             for chunk in chunks:
                 chunk["timestamp"] = last_chunk_timestamp
                 last_chunk_timestamp += 4
@@ -449,6 +666,10 @@ async def process_and_broadcast_text(text: str):
                 f"➕ Appended {len(chunks)} chunks at t={chunks[0]['timestamp']:.1f}s (total: {len(current_session_chunks)})"
             )
 
+        # Add to transcript buffer
+        async with TRANSCRIPT_BUFFER_LOCK:
+            TRANSCRIPT_BUFFER.append(text)
+
     except Exception as e:
         print(f"⚠ Error in text translation pipeline: {e}")
         await broadcast({"type": "ERROR", "message": str(e)})
@@ -456,8 +677,11 @@ async def process_and_broadcast_text(text: str):
 
 async def main():
     print("=" * 60)
-    print("🚀 Starting OmaSign Daemon on ws://localhost:8765")
+    print("🚀 Starting OmaSign Daemon v1.1.0 on ws://localhost:8765")
     print("=" * 60)
+
+    # Load configuration
+    load_config()
 
     # Initialize Waybar caption file
     try:
@@ -469,10 +693,12 @@ async def main():
     server = await websockets.serve(handler, "localhost", 8765)
 
     print("✓ Websocket server is now listening")
+    print(f"📡 Config: live_only={CONFIG['live_only']}, use_gemini={CONFIG['use_gemini']}")
     print("⏳ Initializing AI services in the background...")
 
-    # Initialize Gemini (shared by both translation and STT)
-    gemini_handler.ensure_init_started()
+    # Initialize Gemini (shared by both translation and STT) if enabled
+    if CONFIG["use_gemini"]:
+        gemini_handler.ensure_init_started()
 
     await asyncio.Future()
 
