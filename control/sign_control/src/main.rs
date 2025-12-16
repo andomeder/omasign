@@ -221,13 +221,24 @@ struct StatusMessage {
 struct PlaybackChunk {
     #[allow(dead_code)]
     timestamp: u32,
-    #[allow(dead_code)]
     text: String,
 }
 
 #[derive(Deserialize, Debug, Clone)]
 struct PlaybackQueue {
     queue: Vec<PlaybackChunk>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+struct TranscriptData {
+    transcript: String,
+    title: Option<String>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+struct ConfigUpdate {
+    live_only: Option<bool>,
+    use_gemini: Option<bool>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -238,13 +249,28 @@ enum DaemonMessage {
     STATUS(StatusMessage),
     ERROR(StatusMessage),
     PLAYBACK_QUEUE(PlaybackQueue),
+    PLAYBACK_APPEND(PlaybackQueue),
+    TRANSCRIPT_UPDATE(TranscriptData),
+    CONFIG_SYNC(ConfigUpdate),
 }
 
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type")]
+#[allow(dead_code)]
 enum CommandToServer {
     StartAudioCapture,
     StopAudioCapture,
+    SetLiveOnly { enabled: bool },
+    SetUseGemini { enabled: bool },
+    RequestTranscript,
+    ClearTranscript,
+}
+
+// --- Transcript Entry ---
+#[derive(Clone)]
+struct TranscriptEntry {
+    timestamp: String,
+    text: String,
 }
 
 // --- Enhanced App State ---
@@ -256,14 +282,27 @@ struct App {
     is_capturing_audio: bool,
     gemini_status: ServiceStatus,
     whisper_status: ServiceStatus,
+    #[allow(dead_code)]
     last_error: Option<String>,
     playback_queue_size: usize,
-    connection_attempts: u32,
     uptime: Duration,
     start_time: Instant,
     selected_command: usize,
+    #[allow(dead_code)]
     show_help: bool,
     daemon_version: String,
+    // New fields
+    config: OmaSignConfig,
+    transcript: Vec<TranscriptEntry>,
+    transcript_scroll: usize,
+    transcript_search: String,
+    current_media_title: Option<String>,
+    settings_selected: usize,
+    // Status message with auto-clear (temporary toast)
+    status_message: Option<String>,
+    status_message_time: Option<Instant>,
+    // Search input mode
+    search_mode: bool,
 }
 
 #[derive(Clone)]
@@ -392,20 +431,51 @@ impl App {
     }
 
     fn next_command(&mut self) {
-        self.selected_command = (self.selected_command + 1) % 4;
+        match self.tab_index {
+            2 => {  // Commands tab
+                self.selected_command = (self.selected_command + 1) % 4;
+            }
+            4 => {  // Settings tab
+                self.settings_selected = (self.settings_selected + 1) % 3;
+            }
+            _ => {}
+        }
     }
 
     fn previous_command(&mut self) {
-        self.selected_command = (self.selected_command + 3) % 4;
+        match self.tab_index {
+            2 => {  // Commands tab
+                self.selected_command = (self.selected_command + 3) % 4;
+            }
+            4 => {  // Settings tab
+                self.settings_selected = (self.settings_selected + 2) % 3;
+            }
+            _ => {}
+        }
     }
 
     fn update_uptime(&mut self) {
         self.uptime = self.start_time.elapsed();
     }
+
+    fn get_filtered_transcript(&self) -> Vec<&TranscriptEntry> {
+        if self.transcript_search.is_empty() {
+            self.transcript.iter().collect()
+        } else {
+            let search_lower = self.transcript_search.to_lowercase();
+            self.transcript
+                .iter()
+                .filter(|e| e.text.to_lowercase().contains(&search_lower))
+                .collect()
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Load configuration
+    let config = OmaSignConfig::load();
+
     // --- Terminal Setup ---
     enable_raw_mode()?;
     let mut stdout = io::stdout();
@@ -413,8 +483,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new();
-    app.add_log(LogLevel::Info, "OmaSign Control Hub v1.0.0 initializing...".into());
+    let mut app = App::new(config);
+    app.add_log(LogLevel::Info, "OmaSign Control Hub v1.1.0 initializing...".into());
+    app.add_log(LogLevel::Info, format!("Config: live_only={}, use_gemini={}", app.config.live_only, app.config.use_gemini));
     app.add_log(LogLevel::Info, "Attempting connection to daemon at ws://localhost:8765...".into());
 
     // --- WebSocket Connection with Retry ---
@@ -443,6 +514,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (mut ws_sender, mut ws_reader) = ws_stream.split();
     let (ui_tx, mut ui_rx) = mpsc::channel::<DaemonMessage>(100);
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<CommandToServer>(100);
+
+    // Send initial config to daemon
+    let initial_config = serde_json::json!({
+        "type": "CONFIG_UPDATE",
+        "live_only": app.config.live_only,
+        "use_gemini": app.config.use_gemini
+    });
+    let _ = ws_sender.send(Message::Text(initial_config.to_string().into())).await;
 
     // --- Task for WebSocket reads ---
     tokio::spawn(async move {
@@ -476,6 +555,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // Update uptime
         app.update_uptime();
+        
+        // Clear expired status messages
+        app.clear_expired_status();
 
         // Process daemon messages
         while let Ok(msg) = ui_rx.try_recv() {
@@ -499,12 +581,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.add_log(LogLevel::Status, data.message);
                 }
                 DaemonMessage::INFO(data) => {
-                    if data.message.contains("Gemini SDK initialized") || data.message.contains("Gemini") {
+                    if data.message.contains("Gemini SDK initialized") || data.message.contains("Gemini") && data.message.contains("initialized") {
                         app.gemini_status = ServiceStatus::Ready;
                         app.add_log(LogLevel::Success, "Gemini AI initialized".into());
                     }
                     if data.message.contains("OmaSign Hub Connected") {
-                        app.daemon_version = "v1.0.0".to_string();
+                        app.daemon_version = "v1.1.0".to_string();
+                    }
+                    // Check for media title info
+                    if data.message.contains("Detected:") {
+                        if let Some(title) = data.message.split("Detected:").nth(1) {
+                            app.current_media_title = Some(title.trim().to_string());
+                        }
                     }
                     app.add_log(LogLevel::Info, data.message);
                 }
@@ -518,10 +606,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 DaemonMessage::PLAYBACK_QUEUE(data) => {
                     app.playback_queue_size = data.queue.len();
+                    // Add chunks to transcript
+                    for chunk in &data.queue {
+                        app.add_transcript(chunk.text.clone());
+                    }
                     app.add_log(
                         LogLevel::Info,
                         format!("Playback queue updated: {} chunks", data.queue.len()),
                     );
+                }
+                DaemonMessage::PLAYBACK_APPEND(data) => {
+                    app.playback_queue_size += data.queue.len();
+                    // Add chunks to transcript
+                    for chunk in &data.queue {
+                        app.add_transcript(chunk.text.clone());
+                    }
+                }
+                DaemonMessage::TRANSCRIPT_UPDATE(data) => {
+                    if let Some(title) = data.title {
+                        app.current_media_title = Some(title);
+                    }
+                    app.add_transcript(data.transcript);
+                }
+                DaemonMessage::CONFIG_SYNC(data) => {
+                    if let Some(live_only) = data.live_only {
+                        app.config.live_only = live_only;
+                    }
+                    if let Some(use_gemini) = data.use_gemini {
+                        app.config.use_gemini = use_gemini;
+                    }
                 }
             }
         }
@@ -534,31 +647,137 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if event::poll(timeout)? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == event::KeyEventKind::Press {
+                    // Search mode input handling
+                    if app.search_mode {
+                        match key.code {
+                            KeyCode::Esc => {
+                                // Exit search mode, clear search
+                                app.search_mode = false;
+                                app.transcript_search.clear();
+                                app.transcript_scroll = 0;
+                            }
+                            KeyCode::Enter => {
+                                // Exit search mode, keep search filter
+                                app.search_mode = false;
+                                app.transcript_scroll = 0;
+                            }
+                            KeyCode::Backspace => {
+                                // Remove last character from search
+                                app.transcript_search.pop();
+                                app.transcript_scroll = 0;
+                            }
+                            KeyCode::Char(c) => {
+                                // Add character to search
+                                app.transcript_search.push(c);
+                                app.transcript_scroll = 0;
+                            }
+                            _ => {}
+                        }
+                        continue; // Skip normal input handling while in search mode
+                    }
+                    
+                    // Normal input handling
                     match key.code {
-                        KeyCode::Char('q') | KeyCode::Esc => break,
+                        KeyCode::Char('q') | KeyCode::Esc => {
+                            // If there's an active search, clear it first
+                            if app.tab_index == 3 && !app.transcript_search.is_empty() {
+                                app.transcript_search.clear();
+                                app.transcript_scroll = 0;
+                            } else {
+                                break;
+                            }
+                        }
                         KeyCode::Right | KeyCode::Tab => app.next_tab(),
                         KeyCode::Left => app.previous_tab(),
                         KeyCode::Char('h') => app.show_help = !app.show_help,
                         KeyCode::Down | KeyCode::Char('j') => {
-                            if app.tab_index == 2 {
+                            if app.tab_index == 2 || app.tab_index == 4 {
                                 app.next_command();
+                            } else if app.tab_index == 3 {
+                                // Transcript scroll
+                                let filtered = app.get_filtered_transcript();
+                                if app.transcript_scroll < filtered.len().saturating_sub(1) {
+                                    app.transcript_scroll += 1;
+                                }
                             }
                         }
                         KeyCode::Up | KeyCode::Char('k') => {
-                            if app.tab_index == 2 {
+                            if app.tab_index == 2 || app.tab_index == 4 {
                                 app.previous_command();
+                            } else if app.tab_index == 3 {
+                                // Transcript scroll
+                                if app.transcript_scroll > 0 {
+                                    app.transcript_scroll -= 1;
+                                }
                             }
                         }
                         KeyCode::Enter | KeyCode::Char(' ') => {
                             if app.tab_index == 2 {
+                                // Commands tab
                                 let cmd = match app.selected_command {
                                     0 => Some(CommandToServer::StartAudioCapture),
                                     1 => Some(CommandToServer::StopAudioCapture),
+                                    2 => {
+                                        // Launch scripts folder
+                                        let _ = std::process::Command::new("xdg-open")
+                                            .arg(format!("{}/scripts", env!("CARGO_MANIFEST_DIR").replace("/control/sign_control", "")))
+                                            .spawn();
+                                        None
+                                    }
+                                    3 => {
+                                        // Restart services - just log for now
+                                        app.add_log(LogLevel::Info, "Restart services: Not implemented yet".into());
+                                        None
+                                    }
                                     _ => None,
                                 };
                                 if let Some(command) = cmd {
                                     let _ = cmd_tx.send(command).await;
                                 }
+                            } else if app.tab_index == 4 {
+                                // Settings tab
+                                match app.settings_selected {
+                                    0 => {
+                                        // Toggle live-only mode
+                                        app.config.live_only = !app.config.live_only;
+                                        let _ = cmd_tx.send(CommandToServer::SetLiveOnly { 
+                                            enabled: app.config.live_only 
+                                        }).await;
+                                        let _ = app.config.save();
+                                        app.set_status(format!("Live-only: {}", if app.config.live_only { "ON" } else { "OFF" }));
+                                    }
+                                    1 => {
+                                        // Toggle Gemini (hybrid mode)
+                                        app.config.use_gemini = !app.config.use_gemini;
+                                        let _ = cmd_tx.send(CommandToServer::SetUseGemini { 
+                                            enabled: app.config.use_gemini 
+                                        }).await;
+                                        let _ = app.config.save();
+                                        app.set_status(format!("Gemini: {}", if app.config.use_gemini { "ON" } else { "OFF" }));
+                                    }
+                                    2 => {
+                                        // Save and apply theme
+                                        let _ = app.config.save();
+                                        let _ = app.config.update_waybar_style();
+                                        app.set_status("Theme saved!".into());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        KeyCode::Char('/') => {
+                            // Enter search mode for transcript
+                            if app.tab_index == 3 {
+                                app.search_mode = true;
+                                app.transcript_search.clear();
+                            }
+                        }
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            // Clear transcript
+                            if app.tab_index == 3 {
+                                app.transcript.clear();
+                                let _ = cmd_tx.send(CommandToServer::ClearTranscript).await;
+                                app.add_log(LogLevel::Info, "Transcript cleared".into());
                             }
                         }
                         KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -567,8 +786,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             let _ = cmd_tx.send(CommandToServer::StopAudioCapture).await;
                         }
-                        KeyCode::Char(c) if ('1'..='4').contains(&c) => {
+                        KeyCode::Char(c) if ('1'..='6').contains(&c) => {
                             app.tab_index = (c as usize) - ('1' as usize);
+                            app.selected_command = 0;
+                            if app.tab_index == 4 {
+                                app.settings_selected = 0;
+                            }
                         }
                         _ => {}
                     }
@@ -580,6 +803,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             last_tick = Instant::now();
         }
     }
+
+    // Save config on exit
+    let _ = app.config.save();
 
     // --- Restore Terminal ---
     disable_raw_mode()?;
