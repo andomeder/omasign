@@ -310,6 +310,12 @@ run-frontend:
 
 stop:
 	@printf "$(YELLOW)--- Stopping OmaSign Services ---$(NC)\n"
+	@# Kill by port (Robust cleanup for servers)
+	@if command -v fuser >/dev/null; then \
+		fuser -k 4200/tcp >/dev/null 2>&1 || true; \
+		fuser -k 8765/tcp >/dev/null 2>&1 || true; \
+	fi
+	@# Kill by name (Cleanup for UI and scripts)
 	@pkill -f "[v]ite|[s]ign.mt" || true
 	@pkill -f "[d]aemon/app.py" || true
 	@pkill -f "[s]ign_control" || true
