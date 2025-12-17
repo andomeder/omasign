@@ -278,6 +278,9 @@ start-ui:
 		--disable-session-crashed-bubble \
 		--disable-infobars &
 	
+	@# Wait for window to appear then position it correctly for this monitor
+	@sleep 3 && $(PROJECT_DIR)/scripts/position_signer.sh &
+	
 	@printf "$(GREEN)✓ UI components launched.$(NC)\n"
 
 	# @if [ -f "$(PROJECT_DIR)/renderer/signer-window/src-tauri/target/release/app" ]; then \
