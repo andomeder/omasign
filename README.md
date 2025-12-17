@@ -83,11 +83,12 @@ OmaSign uses a modular, multi-process architecture orchestrated by a central Pyt
 ## Key Features
 
 - ✓ **Real-time System Audio Translation:** Press a keybind to translate any audio playing on your system (YouTube, Zoom, Spotify, etc.) into sign language.
-- ✓ **Smart Source Detection:** Intelligently detects the audio source and chooses the best transcription method for superior transcription accuracy.
-- ✓ **Selected Text Translation:** Highlight any text on your screen and instantly translate it into sign with a keybind.
-- ✓ **Interactive Control Hub:** A native TUI built with Ratatui provides real-time logs and status monitoring for all system components.
-- ✓ **Native Performance:** Leverages native tools like `ffmpeg`, GPU-accelerated AI with Whisper, and a lightweight Chromium window for smooth, low-latency performance.
-- ✓ **Deep WM Integration:** Uses Hyprland's special workspaces (scratchpad) for a seamless "show/hide" toggle of the signer window.
+- ✓ **Hybrid Transcription Engine:** Seamlessly switches between local Whisper (fast) and Cloud Gemini (high accuracy) based on system resources and user preference.
+- ✓ **Intelligent Blank Audio Filtering:** Automatically detects and filters out silence, music, and non-speech audio to prevent "ghost" signing.
+- ✓ **Smart Queue Compression:** Automatically summarizes pending text chunks when the queue grows too long, ensuring the signer stays in sync with live audio.
+- ✓ **Interactive Control Hub:** A native TUI built with Ratatui that provides logs, status monitoring, and settings management (toggle Live Mode, Hybrid Mode, etc.).
+- ✓ **Dynamic Window Management:** The signer window automatically resizes based on the monitor resolution (optimized for both laptops and large displays).
+- ✓ **Deep WM Integration:** Uses Hyprland's special workspaces for a seamless "show/hide" toggle of the signer window and control hub.
 
 ## Getting Started
 
@@ -164,19 +165,20 @@ The project is designed to be managed entirely through the `Makefile`.
 
 ### Keybinds
 
-The following keybinds are injected into your `~/.config/hypr/bindings.conf`:
+The following keybinds are injected into your `~/.config/hypr/omasign.conf`:
 
 | Keybind           | Action                  | Description                                              |
 | ----------------- | ----------------------- | -------------------------------------------------------- |
-| `SUPER + ;`       | Toggle Signer UI        | Shows or hides the floating signer window.               |
+| `SUPER + ;`       | Toggle Signer UI        | Shows/hides the floating signer window (pinned, bottom-right). |
+| `SUPER + '`       | Toggle Control Hub      | Shows/hides the main Control Hub (floating, center).     |
 | `SUPER + ALT + A` | Translate System Audio  | Toggles the real-time transcription of all system audio. |
 | `SUPER + ALT + T` | Translate Selected Text | Translates any highlighted text on your screen.          |
 | `SUPER + ALT + V` | Activate Visual Command | (Roadmap) Listens for a sign to execute a command.       |
 
 ## Configuration
 
-- **Keybinds:** Edit `~/.config/hypr/bindings.conf` to change the key combinations.
-- **Window Rules:** Edit `~/.config/hypr/windows.conf` to change the default size, position, and behavior of the signer window.
+- **Keybinds & Rules:** Edit `~/.config/hypr/omasign.conf` to change key combinations and window behaviors.
+- **Window Sizing:** Modify `scripts/position_signer.sh` to adjust the dynamic resizing logic.
 - **Python Dependencies:** Modify `pyproject.toml` and run `make update-deps` followed by `make venv`.
 
 ## Roadmap
