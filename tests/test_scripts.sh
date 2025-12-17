@@ -205,7 +205,7 @@ test_script_files() {
     printf "\n${YELLOW}=== Testing Script Files ===${NC}\n"
     
     # Check scripts exist and are executable
-    for script in toggle_signer.sh position_signer.sh capture_audio.sh capture_text.sh; do
+    for script in toggle_signer.sh toggle_control.sh position_signer.sh capture_audio.sh capture_text.sh; do
         if [ -x "$PROJECT_DIR/scripts/$script" ]; then
             run_test "scripts/$script exists and is executable" 0
         else
@@ -220,13 +220,13 @@ test_script_files() {
 test_toggle_logic() {
     printf "\n${YELLOW}=== Testing Toggle Script Logic ===${NC}\n"
     
-    # Test that toggle script has required commands
+    # Test that signer toggle script has required commands
     if grep -q "hyprctl dispatch pin" "$PROJECT_DIR/scripts/toggle_signer.sh" && \
        grep -q "hyprctl dispatch movetoworkspacesilent" "$PROJECT_DIR/scripts/toggle_signer.sh" && \
        grep -q "position_signer.sh" "$PROJECT_DIR/scripts/toggle_signer.sh"; then
-        run_test "Toggle script has pin/unpin logic" 0
+        run_test "Signer toggle has pin/unpin logic" 0
     else
-        run_test "Toggle script has pin/unpin logic" 1
+        run_test "Signer toggle has pin/unpin logic" 1
     fi
     
     # Test position script has resize and move commands
@@ -235,6 +235,15 @@ test_toggle_logic() {
         run_test "Position script has resize and move commands" 0
     else
         run_test "Position script has resize and move commands" 1
+    fi
+    
+    # Test control hub toggle script
+    if grep -q "hyprctl dispatch movetoworkspacesilent" "$PROJECT_DIR/scripts/toggle_control.sh" && \
+       grep -q "hyprctl dispatch setfloating" "$PROJECT_DIR/scripts/toggle_control.sh" && \
+       grep -q "special:omasign-control" "$PROJECT_DIR/scripts/toggle_control.sh"; then
+        run_test "Control toggle has show/hide logic" 0
+    else
+        run_test "Control toggle has show/hide logic" 1
     fi
 }
 
@@ -253,19 +262,29 @@ test_hyprland_config() {
         return
     fi
     
-    # Check for required window rules
-    if grep -q "windowrulev2 = float" "$CONFIG" && \
-       grep -q "windowrulev2 = pin" "$CONFIG"; then
-        run_test "Config has float and pin rules" 0
+    # Check for signer window rules
+    if grep -q "windowrulev2 = float.*chrome-localhost__renderer" "$CONFIG" && \
+       grep -q "windowrulev2 = pin.*chrome-localhost__renderer" "$CONFIG"; then
+        run_test "Config has signer float and pin rules" 0
     else
-        run_test "Config has float and pin rules" 1
+        run_test "Config has signer float and pin rules" 1
+    fi
+    
+    # Check for control hub window rules
+    if grep -q "windowrulev2 = float.*OmaSign Control" "$CONFIG" && \
+       grep -q "windowrulev2 = center.*OmaSign Control" "$CONFIG" && \
+       grep -q "workspace special:omasign-control.*OmaSign Control" "$CONFIG"; then
+        run_test "Config has control hub rules (float, center, special ws)" 0
+    else
+        run_test "Config has control hub rules (float, center, special ws)" 1
     fi
     
     # Check for keybinds
-    if grep -q "bindd = SUPER, SEMICOLON" "$CONFIG"; then
-        run_test "Config has toggle keybind (Super+;)" 0
+    if grep -q "bindd = SUPER, SEMICOLON" "$CONFIG" && \
+       grep -q "bindd = SUPER, APOSTROPHE" "$CONFIG"; then
+        run_test "Config has toggle keybinds (Super+; and Super+')" 0
     else
-        run_test "Config has toggle keybind (Super+;)" 1
+        run_test "Config has toggle keybinds (Super+; and Super+')" 1
     fi
 }
 
